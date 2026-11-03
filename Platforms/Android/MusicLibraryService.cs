@@ -47,11 +47,11 @@ public sealed class MusicLibraryService : IMusicLibraryService
     private readonly ISongTagsService _tags;
     private readonly ILogger<MusicLibraryService> _logger;
 
-    /// <summary>Tope de caratulas retenidas en memoria a la vez.</summary>
+    /// <summary>Tope de albumes cuya caratula se recuerda a la vez.</summary>
     private const int MaxCachedAlbumArt = 300;
 
     private readonly Lock _albumArtGate = new();
-    private readonly Dictionary<long, ImageSource?> _albumArt = [];
+    private readonly Dictionary<long, bool> _albumHasArt = [];
 
     private IReadOnlyList<Song> _songs = [];
     private IReadOnlyList<ArtistGroup> _artists = [];
@@ -88,6 +88,10 @@ public sealed class MusicLibraryService : IMusicLibraryService
 
         var songs = await Task.Run(() => Query(cancellationToken), cancellationToken).ConfigureAwait(false);
 
+        // Un album puede haber ganado o perdido la caratula desde el ultimo recorrido.
+        lock (_albumArtGate)
+            _albumHasArt.Clear();
+
         _songs = songs;
         _byId = songs.ToDictionary(song => song.Id);
         _artists = Group(songs);
@@ -123,9 +127,11 @@ public sealed class MusicLibraryService : IMusicLibraryService
 
     /// <summary>
     /// Caratula del album. MAUI no sabe abrir una URI <c>content://</c>, asi que se le da un
-    /// origen de flujo que la resuelve por el proveedor de contenidos. El resultado se cachea por
-    /// album —incluida la ausencia de caratula— para no volver a intentar abrir lo que no existe
-    /// cada vez que la lista se desplaza.
+    /// origen de flujo que la resuelve por el proveedor de contenidos. Se cachea por album solo si
+    /// tiene caratula o no, para no volver a intentar abrir lo que no existe cada vez que la lista
+    /// se desplaza; el origen se crea nuevo en cada llamada porque MAUI cancela la carga en curso
+    /// de un origen cuando otra imagen empieza a cargarlo, y las filas del mismo album, la tarjeta
+    /// del grupo y el minirreproductor se quedaban vacias al compartirlo.
     /// </summary>
     public ImageSource? GetAlbumArt(Song song)
     {
@@ -136,29 +142,30 @@ public sealed class MusicLibraryService : IMusicLibraryService
         if (song.AlbumId <= 0)
             return null;
 
-        lock (_albumArtGate)
-        {
-            if (_albumArt.TryGetValue(song.AlbumId, out var cached))
-                return cached;
-        }
-
         var uri = AndroidUri.Parse($"content://media/external/audio/albumart/{song.AlbumId}");
-        ImageSource? source = null;
+        if (uri is null)
+            return null;
 
-        if (uri is not null && HasAlbumArt(uri))
-            source = ImageSource.FromStream(() => OpenAlbumArt(uri));
-
+        bool hasArt;
+        bool known;
         lock (_albumArtGate)
-        {
-            // El cache no crece sin limite: una biblioteca grande con miles de albumes no puede
-            // acabar con todas las caratulas retenidas en memoria.
-            if (_albumArt.Count >= MaxCachedAlbumArt)
-                _albumArt.Clear();
+            known = _albumHasArt.TryGetValue(song.AlbumId, out hasArt);
 
-            _albumArt[song.AlbumId] = source;
+        if (!known)
+        {
+            hasArt = HasAlbumArt(uri);
+
+            lock (_albumArtGate)
+            {
+                // El cache no crece sin limite: una biblioteca grande puede tener miles de albumes.
+                if (_albumHasArt.Count >= MaxCachedAlbumArt)
+                    _albumHasArt.Clear();
+
+                _albumHasArt[song.AlbumId] = hasArt;
+            }
         }
 
-        return source;
+        return hasArt ? ImageSource.FromStream(() => OpenAlbumArt(uri)) : null;
     }
 
     private bool HasAlbumArt(AndroidUri uri)

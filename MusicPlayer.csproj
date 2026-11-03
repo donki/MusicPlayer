@@ -16,8 +16,8 @@
     <ApplicationId>com.socratic.musicplayer</ApplicationId>
 
     <!-- Versions (constitucion A.4: ambos valores en sincronia, esquema de fecha) -->
-    <ApplicationDisplayVersion>2026.10.02.0</ApplicationDisplayVersion>
-    <ApplicationVersion>2026100200</ApplicationVersion>
+    <ApplicationDisplayVersion>2026.11.03.0</ApplicationDisplayVersion>
+    <ApplicationVersion>2026110300</ApplicationVersion>
 
     <AcceptAndroidSDKLicenses>true</AcceptAndroidSDKLicenses>
 
@@ -39,6 +39,9 @@
     <TargetSdkVersion>36</TargetSdkVersion>
     <AndroidUseLatestPlatformSdk>false</AndroidUseLatestPlatformSdk>
     <AndroidCreatePackagePerAbi>false</AndroidCreatePackagePerAbi>
+    <!-- Con 32 bits: .NET 10 solo compila arm64/x64 por defecto y los móviles con Android de 32 bits
+         veían en Play «tu dispositivo no es compatible con esta versión». -->
+    <RuntimeIdentifiers Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">android-arm;android-arm64;android-x64</RuntimeIdentifiers>
 
     <!-- El proyecto de pruebas vive dentro del repo: la app no compila sus ficheros. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);MusicPlayer.Tests\**</DefaultItemExcludes>

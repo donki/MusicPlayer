@@ -2,6 +2,20 @@
 
 Todas las versiones siguen el esquema de fecha `AAAA.MM.DD.N` (constitución 11).
 
+## 2026.11.03.0
+
+- **Las carátulas ya no se quedan en blanco.** Con canciones recién añadidas, en la lista de canciones
+  casi todas salían sin carátula y aparecía solo una más cada vez que se desplazaba la lista; la
+  canción que sonaba la tenía en el minirreproductor pero no en su fila. Todas las canciones de un
+  disco compartían la misma imagen, y cuando una empezaba a cargarla se cancelaba la carga de las
+  demás. Ahora cada fila carga la suya. Además, al volver a recorrer la biblioteca se vuelve a mirar
+  qué discos tienen carátula, por si alguno la ha ganado.
+- **Móviles con Android de 32 bits.** El paquete solo llevaba arm64 y x64, y en esos móviles Play
+  decía «tu dispositivo no es compatible con esta versión». Ahora lleva también armeabi-v7a.
+
+*English:* album art no longer stays blank for newly added songs (rows of the same album shared one
+image and cancelled each other's loading), and 32-bit Android phones can install the app again.
+
 ## 2026.10.02.0
 
 - **Sustituye a la 2026.09.30.0**, que no llegó a publicarse en Play (había cambios en revisión).
