@@ -1,9 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Pruebas de la logica de Music Player. La app es un solo proyecto MAUI para Android, asi que aqui
-    se enlazan los ficheros puros (modelos, servicios sin plataforma) y se compilan para net10.0.
-    Lo que la app toma de MAUI (FileSystem, Preferences) lo sustituyen las cuñas de Shims/.
+    Pruebas de Music Player. La app es un solo proyecto MAUI para Android, asi que aqui se enlaza todo
+    lo que no es de Android (modelos, servicios, motor de reproduccion, paginas, controles, Shell) y
+    se compila para net10.0. Con MAUI se compilan tambien los XAML: las pruebas crean las paginas de
+    verdad (sin plataforma debajo) y pulsan sus controles. Lo de Android entra por sus puertos
+    (IMediaStore, IMediaFiles, IPlayerBackend...), que aqui son dobles de Fakes.cs.
+    Lo que la app toma de MAUI y en net10.0 lanza «not implemented» (FileSystem, Preferences,
+    AppInfo, MainThread, Clipboard, Browser) lo sustituyen las cuñas de Shims/.
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -12,6 +16,12 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RootNamespace>MusicPlayer.Tests</RootNamespace>
+    <!-- Las cuñas de Shims/ tapan a las de MAUI a proposito. -->
+    <NoWarn>$(NoWarn);CS0436;CS0067</NoWarn>
+    <UseMaui>true</UseMaui>
+    <SingleProject>false</SingleProject>
+    <OutputType>Library</OutputType>
+    <EnableDefaultMauiItems>false</EnableDefaultMauiItems>
   </PropertyGroup>
 
   <ItemGroup>
@@ -26,44 +36,39 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.2" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.2" />
   </ItemGroup>
 
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Microsoft.Maui.Storage" />
     <Using Include="Microsoft.Maui.ApplicationModel" />
+    <Using Include="Microsoft.Maui.Graphics" />
+    <Using Include="Microsoft.Maui.Controls" />
+    <Using Include="Microsoft.Maui" />
   </ItemGroup>
 
-  <!-- Codigo de la app que se prueba (enlazado, no copiado). -->
+  <!-- Codigo de la app que se prueba (enlazado, no copiado): todo menos Platforms\Android. -->
   <ItemGroup>
-    <Compile Include="..\Models\ArtistGroup.cs" Link="App\Models\ArtistGroup.cs" />
-    <Compile Include="..\Models\Lyrics.cs" Link="App\Models\Lyrics.cs" />
-    <Compile Include="..\Models\Playlist.cs" Link="App\Models\Playlist.cs" />
-    <Compile Include="..\Models\RepeatMode.cs" Link="App\Models\RepeatMode.cs" />
-    <Compile Include="..\Models\Song.cs" Link="App\Models\Song.cs" />
-    <Compile Include="..\Models\SongTags.cs" Link="App\Models\SongTags.cs" />
-    <Compile Include="..\Helpers\TimeFormatter.cs" Link="App\Helpers\TimeFormatter.cs" />
-    <Compile Include="..\Services\ArtistInfoService.cs" Link="App\Services\ArtistInfoService.cs" />
-    <Compile Include="..\Services\CustomArtService.cs" Link="App\Services\CustomArtService.cs" />
-    <Compile Include="..\Services\IArtistInfoService.cs" Link="App\Services\IArtistInfoService.cs" />
-    <Compile Include="..\Services\ICustomArtService.cs" Link="App\Services\ICustomArtService.cs" />
-    <Compile Include="..\Services\ILocalizationService.cs" Link="App\Services\ILocalizationService.cs" />
-    <Compile Include="..\Services\IPlaylistService.cs" Link="App\Services\IPlaylistService.cs" />
-    <Compile Include="..\Services\ISettingsService.cs" Link="App\Services\ISettingsService.cs" />
-    <Compile Include="..\Services\ISongLookupService.cs" Link="App\Services\ISongLookupService.cs" />
-    <Compile Include="..\Services\ISongTagsService.cs" Link="App\Services\ISongTagsService.cs" />
-    <Compile Include="..\Services\LibraryRules.cs" Link="App\Services\LibraryRules.cs" />
-    <Compile Include="..\Services\LocalizationService.cs" Link="App\Services\LocalizationService.cs" />
-    <Compile Include="..\Services\LyricsFormats.cs" Link="App\Services\LyricsFormats.cs" />
-    <Compile Include="..\Services\PlaylistService.cs" Link="App\Services\PlaylistService.cs" />
-    <Compile Include="..\Services\QueueOrder.cs" Link="App\Services\QueueOrder.cs" />
-    <Compile Include="..\Services\SettingsService.cs" Link="App\Services\SettingsService.cs" />
-    <Compile Include="..\Services\SongLookupService.cs" Link="App\Services\SongLookupService.cs" />
-    <Compile Include="..\Services\SongTagsService.cs" Link="App\Services\SongTagsService.cs" />
-    <Compile Include="..\Services\BrowseTree.cs" Link="App\Services\BrowseTree.cs" />
-    <Compile Include="..\Services\PlaybackQueue.cs" Link="App\Services\PlaybackQueue.cs" />
-    <Compile Include="..\Services\UpdateService.cs" Link="App\Services\UpdateService.cs" />
+    <Compile Include="..\Models\*.cs" Link="App\Models\%(Filename)%(Extension)" />
+    <Compile Include="..\Services\*.cs" Link="App\Services\%(Filename)%(Extension)" />
+    <Compile Include="..\Helpers\*.cs" Link="App\Helpers\%(Filename)%(Extension)" />
+    <Compile Include="..\Controls\*.xaml.cs" Link="App\Controls\%(Filename)%(Extension)" DependentUpon="%(Filename)" />
+    <MauiXaml Include="..\Controls\*.xaml" Link="App\Controls\%(Filename)%(Extension)" />
+    <Compile Include="..\Pages\*.xaml.cs" Link="App\Pages\%(Filename)%(Extension)" DependentUpon="%(Filename)" />
+    <MauiXaml Include="..\Pages\*.xaml" Link="App\Pages\%(Filename)%(Extension)" />
+    <Compile Include="..\App.xaml.cs" Link="App\App.xaml.cs" />
+    <MauiXaml Include="..\App.xaml" Link="App.xaml" />
+    <Compile Include="..\AppShell.xaml.cs" Link="App\AppShell.xaml.cs" />
+    <MauiXaml Include="..\AppShell.xaml" Link="App\AppShell.xaml" />
+    <Compile Include="..\MauiProgram.cs" Link="App\MauiProgram.cs" />
+    <MauiXaml Include="..\Resources\Styles\*.xaml" Link="Resources\Styles\%(Filename)%(Extension)" />
+    <Compile Include="..\..\Shared\ModernDialog.cs" Link="Shared\ModernDialog.cs" />
+    <Compile Include="..\..\Shared\ModernDialogBack.cs" Link="Shared\ModernDialogBack.cs" />
+    <Compile Include="..\..\Shared\CrashGuard.cs" Link="Shared\CrashGuard.cs" />
+    <Compile Include="..\..\Shared\AuthorNotes.cs" Link="Shared\AuthorNotes.cs" />
   </ItemGroup>
 
 </Project>

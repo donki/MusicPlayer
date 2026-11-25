@@ -33,15 +33,17 @@ la [de móvil](../CONSTITUCION-MOBILE.md) y el submódulo de gobernanza `constit
 ```
 MusicPlayer/
 ├── Models/          Song, ArtistGroup, Playlist, RepeatMode y los modelos de fila
-├── Services/        Contratos e implementaciones independientes de plataforma
+├── Services/        Contratos e implementaciones independientes de plataforma: biblioteca,
+│                    motor de reproducción (PlaybackEngine), puente con la interfaz
+│                    (PlaybackService), letras, mantenimiento, imágenes del coche (CarArt)
 ├── Helpers/         Utilidades puras (formato de tiempo, menú de canción, acceso al contenedor)
 ├── Pages/           Interfaces XAML con code-behind delgado
 ├── Controls/        MiniPlayerView, la barra de reproducción compartida
 ├── Resources/       Iconos SVG, estilos, splash e icono de aplicación
 └── Platforms/Android/
-    ├── MusicService.cs          Motor de reproducción + MediaBrowserService (Android Auto)
-    ├── PlaybackService.cs       Puente entre la interfaz y el servicio
-    ├── MusicLibraryService.cs   Escaneo del MediaStore, agrupación y borrado
+    ├── MusicService.cs          MediaPlayer, foco de audio, sesión, notificación y MediaBrowserService (Android Auto)
+    ├── AndroidMediaStore.cs     Cursor del MediaStore, carátulas, escritura y borrado (IMediaStore)
+    ├── AndroidMediaFiles.cs     Volúmenes, indexador, etiquetas e imágenes de cada fichero (IMediaFiles)
     ├── MediaAccessService.cs    Permiso de lectura de audio
     └── Resources/xml/automotive_app_desc.xml
 ```
@@ -97,29 +99,39 @@ dotnet publish MusicPlayer.csproj -c Release -f net10.0-android36.0 `
 
 ### Pruebas automatizadas
 
-**218 pruebas** (xUnit), todas pasan · cobertura del código probado **99,6 %** de líneas · sobre
-toda la app **37 %** (1 880 de 5 081 líneas ejecutables de C#: se cuentan las que mide coverlet en
-lo que compila el banco y, en el resto, las líneas con código, sin llaves solas, `using` ni
-comentarios; con el método anterior la 2026.09.30.0 salía con un 25 %, 34 % con el nuevo) · el
-banco tarda **~8 s** (las búsquedas en línea respetan el límite de una petición por segundo de
-MusicBrainz). Medido el 2026-10-02. **Mínimo de la constitución: 90 %**; lo que falta (el servicio
-de reproducción y el índice de medios de Android y las páginas) y el plan están en
-`12-TAREAS-MusicPlayer.md`.
+**421 pruebas** (xUnit), todas pasan · cobertura de lo instrumentado **98,8 %** (4 575 de 4 632
+líneas) · sobre toda la app **82,8 %** (4 575 de 5 525 líneas ejecutables de C#, medida común de
+`Mobile/Shared/cobertura-app.py`: lo que el banco no compila —`Platforms/Android`, bloques
+`#if ANDROID`— se estima y cuenta como no cubierto) · el banco tarda **~25 s** (las búsquedas en
+línea respetan el límite de una petición por segundo de MusicBrainz y las páginas van una detrás de
+otra). Medido el 2026-11-25. **Mínimo de la constitución: 90 %**; lo que falta son 869 líneas de
+llamadas a Android (sesión de medios, notificación, cursor de MediaStore, ficheros) que solo se
+pueden ejecutar en un dispositivo; el plan está en `12-TAREAS-MusicPlayer.md`.
 
 ```powershell
 dotnet test MusicPlayer.Tests
-# con cobertura (coverlet) y resumen (ReportGenerator, herramienta local del repo)
-dotnet test MusicPlayer.Tests -s MusicPlayer.Tests/coverlet.runsettings --collect:"XPlat Code Coverage"
-dotnet tool restore; dotnet tool run reportgenerator -reports:MusicPlayer.Tests/TestResults/*/coverage.cobertura.xml -targetdir:MusicPlayer.Tests/TestResults/report -reporttypes:TextSummary
+# con cobertura: compila, pasa el banco y da las dos cifras (-Detalle: fichero a fichero)
+pwsh MusicPlayer.Tests/cobertura.ps1 -Detalle
 ```
 
-Se prueban la cola (orden, aleatorio, siguiente/anterior con cada repetición), la agrupación por
-grupo o compositor, la búsqueda (buscador y voz), el completado de etiquetas, las listas y
-favoritas, las etiquetas corregidas, las letras (LRC, ID3v2 USLT/SYLT, FLAC), las carátulas
-propias, los ajustes, los idiomas y las búsquedas en línea (MusicBrainz, iTunes, Deezer,
+El banco compila todo lo que no es de Android, XAML incluido: las pruebas crean las páginas de
+verdad (sin plataforma debajo, con un Dispatcher síncrono) y pulsan sus botones, contestan sus
+diálogos y comprueban lo que pintan. Lo de Android entra por puertos que en el banco son dobles:
+`IMediaStore` (índice de medios), `IMediaFiles` (volúmenes, indexador, etiquetas e imágenes de cada
+fichero) e `IPlayerBackend` (MediaPlayer, foco de audio, primer plano y sesión).
+
+Se prueban el motor de reproducción (`PlaybackEngine`: qué hace cada orden de la app, del coche, del
+volante o de la notificación sobre el reproductor, el foco de audio —llamadas, avisos del
+navegador—, los botones propios del coche y el error que ve Android Auto sin permiso o sin música),
+la cola (orden, aleatorio, siguiente/anterior con cada repetición), la biblioteca sobre el índice
+(limpieza de cada fila, carátulas, etiquetas corregidas, borrado), los tres trabajos de
+mantenimiento, las imágenes que se le dan al coche, la agrupación por grupo o compositor, la
+búsqueda (buscador y voz), las listas y favoritas, las letras (LRC, ID3v2 USLT/SYLT, FLAC), las
+carátulas propias, los ajustes, los idiomas, las búsquedas en línea (MusicBrainz, iTunes, Deezer,
 Wikidata, Wikipedia) contra un servidor de mentira (ninguna prueba sale a la red), el árbol de
-Android Auto (qué cola suena al elegir una canción en el coche y quién puede navegar) y la
-comprobación de versión.
+Android Auto, la comprobación de versión y todas las páginas (Biblioteca, Grupo, Lista, Selector de
+listas, Reproduciendo, Ficha y Edición de canción, Configuración, Acerca de, menú lateral,
+selección múltiple y minirreproductor).
 
 ### Probar Android Auto
 

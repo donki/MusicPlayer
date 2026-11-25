@@ -1,26 +1,25 @@
-using Android.Content;
-using Android.Media;
-using Android.OS.Storage;
-using Android.Provider;
 using Microsoft.Extensions.Logging;
 using MusicPlayer.Models;
-using MusicPlayer.Services;
-using AndroidUri = Android.Net.Uri;
-using Environment = Android.OS.Environment;
 
-namespace MusicPlayer.Platforms.Android;
+namespace MusicPlayer.Services;
 
 /// <inheritdoc cref="ILibraryMaintenanceService"/>
+/// <remarks>
+/// Lo que toca el dispositivo (volumenes, indexador, abrir cada fichero) va por
+/// <see cref="IMediaFiles"/>; aqui se decide que canciones se miran, que se guarda y como se cuenta.
+/// </remarks>
 public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
 {
     /// <summary>Nombres con los que se suele guardar la caratula al lado de las canciones.</summary>
-    private static readonly string[] FolderArtNames =
+    public static readonly IReadOnlyList<string> FolderArtNames =
         ["cover", "folder", "front", "album", "albumart", "albumartsmall", "caratula", "portada"];
 
     /// <summary>Cuanto se espera como maximo a que el sistema termine de reindexar un volumen.</summary>
-    private static readonly TimeSpan ScanTimeout = TimeSpan.FromMinutes(5);
+    private readonly TimeSpan _scanTimeout;
 
     private readonly IMusicLibraryService _library;
+    private readonly IMediaStore _store;
+    private readonly IMediaFiles _files;
     private readonly ICustomArtService _customArt;
     private readonly ISongTagsService _tags;
     private readonly ILogger<LibraryMaintenanceService> _logger;
@@ -29,19 +28,43 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
 
     public LibraryMaintenanceService(
         IMusicLibraryService library,
+        IMediaStore store,
+        IMediaFiles files,
         ICustomArtService customArt,
         ISongTagsService tags,
         ILogger<LibraryMaintenanceService> logger)
+        : this(library, store, files, customArt, tags, logger, TimeSpan.FromMinutes(5))
+    {
+    }
+
+    /// <param name="scanTimeout">Tope de espera por volumen; las pruebas lo acortan.</param>
+    public LibraryMaintenanceService(
+        IMusicLibraryService library,
+        IMediaStore store,
+        IMediaFiles files,
+        ICustomArtService customArt,
+        ISongTagsService tags,
+        ILogger<LibraryMaintenanceService> logger,
+        TimeSpan scanTimeout)
     {
         _library = library;
+        _store = store;
+        _files = files;
         _customArt = customArt;
         _tags = tags;
         _logger = logger;
+        _scanTimeout = scanTimeout;
     }
 
     public bool IsBusy => Volatile.Read(ref _busy) != 0;
 
-    private static Context Context => global::Android.App.Application.Context;
+    private void Enter()
+    {
+        if (Interlocked.Exchange(ref _busy, 1) != 0)
+            throw new InvalidOperationException("Ya hay un trabajo de biblioteca en marcha.");
+    }
+
+    private void Leave() => Volatile.Write(ref _busy, 0);
 
     // ==================================================================================
     //  Reindexar el telefono entero
@@ -49,24 +72,24 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
 
     public async Task<int> RescanDeviceAsync(IProgress<string>? progress = null, CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _busy, 1) != 0)
-            throw new InvalidOperationException("Ya hay un trabajo de biblioteca en marcha.");
+        Enter();
 
         try
         {
-            var before = _library.HasScanned ? _library.Songs.Count : 0;
             if (!_library.HasScanned)
                 await _library.ScanAsync(cancellationToken).ConfigureAwait(false);
-            before = _library.Songs.Count;
+            var before = _library.Songs.Count;
 
             // Se le pide al indexador del sistema que recorra cada volumen desde la raiz. Es el
             // que sabe leer ficheros que la aplicacion no puede ni ver (almacenamiento acotado):
             // nosotros solo le decimos por donde, y despues leemos lo que haya apuntado.
-            foreach (var root in VolumeRoots())
+            foreach (var root in _files.VolumeRoots())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 progress?.Report(root);
-                await ScanPathAsync(root, cancellationToken).ConfigureAwait(false);
+
+                // El indexador no avisa si el volumen desaparece a mitad: se espera con tope.
+                await Task.WhenAny(_files.ScanPathAsync(root), Task.Delay(_scanTimeout, cancellationToken)).ConfigureAwait(false);
             }
 
             await _library.ScanAsync(cancellationToken).ConfigureAwait(false);
@@ -74,61 +97,8 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
         }
         finally
         {
-            Volatile.Write(ref _busy, 0);
+            Leave();
         }
-    }
-
-    /// <summary>Las raices de la memoria interna y de las tarjetas o discos USB montados.</summary>
-    private static List<string> VolumeRoots()
-    {
-        var roots = new List<string>();
-
-        try
-        {
-            if (Context.GetSystemService(Context.StorageService) is StorageManager manager)
-            {
-                foreach (var volume in manager.StorageVolumes)
-                {
-                    if (volume.State != Environment.MediaMounted)
-                        continue;
-
-                    // Directory es de Android 11; por debajo solo hay raiz para el volumen
-                    // principal, que es el que devuelve ExternalStorageDirectory.
-                    var path = OperatingSystem.IsAndroidVersionAtLeast(30)
-                        ? volume.Directory?.AbsolutePath
-                        : volume.IsPrimary ? Environment.ExternalStorageDirectory?.AbsolutePath : null;
-
-                    if (!string.IsNullOrEmpty(path) && !roots.Contains(path))
-                        roots.Add(path);
-                }
-            }
-        }
-        catch (Exception ex) when (ex is Java.Lang.Exception or InvalidOperationException)
-        {
-            // Sin lista de volumenes se escanea al menos la memoria interna.
-        }
-
-        if (roots.Count == 0 && Environment.ExternalStorageDirectory?.AbsolutePath is { } primary)
-            roots.Add(primary);
-
-        return roots;
-    }
-
-    private static Task ScanPathAsync(string path, CancellationToken cancellationToken)
-    {
-        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var listener = new ScanListener(done);
-
-        MediaScannerConnection.ScanFile(Context, [path], null, listener);
-
-        // El indexador no avisa si el volumen desaparece a mitad: se espera con tope.
-        return Task.WhenAny(done.Task, Task.Delay(ScanTimeout, cancellationToken));
-    }
-
-    private sealed class ScanListener(TaskCompletionSource<bool> done)
-        : Java.Lang.Object, MediaScannerConnection.IOnScanCompletedListener
-    {
-        public void OnScanCompleted(string? path, AndroidUri? uri) => done.TrySetResult(true);
     }
 
     // ==================================================================================
@@ -137,8 +107,7 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
 
     public async Task<int> ExtractEmbeddedArtAsync(IProgress<(int Done, int Total)>? progress = null, CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _busy, 1) != 0)
-            throw new InvalidOperationException("Ya hay un trabajo de biblioteca en marcha.");
+        Enter();
 
         try
         {
@@ -155,7 +124,7 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
 
             // Las caratulas de carpeta se resuelven una vez por carpeta: en un album de doce
             // pistas no tiene sentido buscar el cover.jpg doce veces.
-            var folderArt = new Dictionary<string, AndroidUri?>(StringComparer.OrdinalIgnoreCase);
+            var folderArt = new Dictionary<string, long?>(StringComparer.OrdinalIgnoreCase);
 
             // Abrir cada fichero bloquea: fuera del hilo principal.
             await Task.Run(async () =>
@@ -172,7 +141,7 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
                             found++;
                         }
                     }
-                    catch (Exception ex) when (ex is Java.Lang.Exception or IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
                         // Un fichero corrupto o inaccesible no para el recorrido.
                         _logger.LogWarning(ex, "No se pudo leer la caratula de {Title}.", song.Title);
@@ -189,33 +158,15 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
         }
         finally
         {
-            Volatile.Write(ref _busy, 0);
+            Leave();
         }
     }
 
-    private static bool HasSystemArt(Song song)
-    {
-        if (song.AlbumId <= 0)
-            return false;
-
-        try
-        {
-            using var stream = Context.ContentResolver?.OpenInputStream(
-                AndroidUri.Parse($"content://media/external/audio/albumart/{song.AlbumId}")!);
-            return stream is not null;
-        }
-        catch (Exception ex) when (ex is Java.IO.FileNotFoundException or Java.Lang.SecurityException or Java.IO.IOException)
-        {
-            return false;
-        }
-    }
+    private bool HasSystemArt(Song song) => song.AlbumId > 0 && _store.HasAlbumArt(song.AlbumId);
 
     private async Task<bool> SaveEmbeddedAsync(Song song, CancellationToken cancellationToken)
     {
-        using var retriever = new MediaMetadataRetriever();
-        retriever.SetDataSource(Context, AndroidUri.Parse(song.ContentUri)!);
-
-        var picture = retriever.GetEmbeddedPicture();
+        var picture = _files.ReadEmbeddedPicture(song);
         if (picture is null || picture.Length == 0)
             return false;
 
@@ -229,7 +180,7 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
     /// cancion. Se pregunta al indice y no al disco porque el disco, con el almacenamiento
     /// acotado, no se puede recorrer; el indice si sabe que imagenes hay en cada carpeta.
     /// </summary>
-    private async Task<bool> SaveFolderArtAsync(Song song, Dictionary<string, AndroidUri?> cache, CancellationToken cancellationToken)
+    private async Task<bool> SaveFolderArtAsync(Song song, Dictionary<string, long?> cache, CancellationToken cancellationToken)
     {
         var folder = Path.GetDirectoryName(song.FilePath);
         if (string.IsNullOrEmpty(folder))
@@ -241,10 +192,10 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
             cache[folder] = image;
         }
 
-        if (image is null)
+        if (image is not { } imageId)
             return false;
 
-        using var input = Context.ContentResolver?.OpenInputStream(image);
+        using var input = _files.OpenImage(imageId);
         if (input is null)
             return false;
 
@@ -252,42 +203,17 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
         return true;
     }
 
-    private static AndroidUri? FindFolderArt(string folder)
+    /// <summary>
+    /// La imagen de portada de la carpeta. El indice devuelve tambien las de las subcarpetas; solo
+    /// valen las que tienen uno de los nombres de <see cref="FolderArtNames"/>.
+    /// </summary>
+    private long? FindFolderArt(string folder)
     {
-        var resolver = Context.ContentResolver;
-        if (resolver is null)
-            return null;
-
-        string[] projection = [IBaseColumns.Id, MediaStore.IMediaColumns.DisplayName];
-        var pattern = folder.TrimEnd('/') + "/%";
-
-        try
+        foreach (var (name, id) in _files.ImagesUnder(folder))
         {
-            using var cursor = resolver.Query(
-                MediaStore.Images.Media.ExternalContentUri!, projection,
-                $"{MediaStore.IMediaColumns.Data} LIKE ?", [pattern], null);
-
-            if (cursor is null)
-                return null;
-
-            var idColumn = cursor.GetColumnIndex(IBaseColumns.Id);
-            var nameColumn = cursor.GetColumnIndex(MediaStore.IMediaColumns.DisplayName);
-
-            while (cursor.MoveToNext())
-            {
-                var name = cursor.GetString(nameColumn) ?? string.Empty;
-
-                // Solo las de la carpeta misma, no las de subcarpetas: el LIKE trae todo el arbol.
-                var stem = Path.GetFileNameWithoutExtension(name);
-                if (!FolderArtNames.Contains(stem, StringComparer.OrdinalIgnoreCase))
-                    continue;
-
-                return ContentUris.WithAppendedId(MediaStore.Images.Media.ExternalContentUri!, cursor.GetLong(idColumn));
-            }
-        }
-        catch (Exception ex) when (ex is Java.Lang.Exception)
-        {
-            // Sin permiso de imagenes (Android 13+ lo pide aparte) no hay caratulas de carpeta.
+            var stem = Path.GetFileNameWithoutExtension(name ?? string.Empty);
+            if (FolderArtNames.Contains(stem, StringComparer.OrdinalIgnoreCase))
+                return id;
         }
 
         return null;
@@ -299,8 +225,7 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
 
     public async Task<int> RefreshTagsAsync(IProgress<(int Done, int Total)>? progress = null, CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _busy, 1) != 0)
-            throw new InvalidOperationException("Ya hay un trabajo de biblioteca en marcha.");
+        Enter();
 
         try
         {
@@ -323,7 +248,7 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
                         if (CompleteFromFile(song))
                             changed++;
                     }
-                    catch (Exception ex) when (ex is Java.Lang.Exception or IOException)
+                    catch (IOException ex)
                     {
                         _logger.LogWarning(ex, "No se pudieron leer las etiquetas de {Title}.", song.Title);
                     }
@@ -339,7 +264,7 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
         }
         finally
         {
-            Volatile.Write(ref _busy, 0);
+            Leave();
         }
     }
 
@@ -350,20 +275,16 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
     /// </summary>
     private bool CompleteFromFile(Song song)
     {
-        using var retriever = new MediaMetadataRetriever();
-        retriever.SetDataSource(Context, AndroidUri.Parse(song.ContentUri)!);
+        var file = _files.ReadTags(song);
 
-        var fileTitle = Clean(retriever.ExtractMetadata(MetadataKey.Title));
-        var fileArtist = Clean(retriever.ExtractMetadata(MetadataKey.Artist));
-        var fileAlbumArtist = Clean(retriever.ExtractMetadata(MetadataKey.Albumartist));
-        var fileAlbum = Clean(retriever.ExtractMetadata(MetadataKey.Album));
-        var fileComposer = Clean(retriever.ExtractMetadata(MetadataKey.Composer));
-        var fileTrack = ParseLeadingNumber(retriever.ExtractMetadata(MetadataKey.CdTrackNumber));
-        var fileYear = ParseLeadingNumber(retriever.ExtractMetadata(MetadataKey.Year))
-            ?? ParseLeadingNumber(retriever.ExtractMetadata(MetadataKey.Date));
-
-        var tags = LibraryRules.CompleteTags(song, fileTitle, fileArtist, fileAlbumArtist, fileAlbum,
-            fileComposer, fileTrack, fileYear);
+        var tags = LibraryRules.CompleteTags(song,
+            LibraryRules.CleanTag(file.Title),
+            LibraryRules.CleanTag(file.Artist),
+            LibraryRules.CleanTag(file.AlbumArtist),
+            LibraryRules.CleanTag(file.Album),
+            LibraryRules.CleanTag(file.Composer),
+            LibraryRules.ParseLeadingNumber(file.Track),
+            LibraryRules.ParseLeadingNumber(file.Year) ?? LibraryRules.ParseLeadingNumber(file.Date));
 
         if (tags == SongTags.From(song))
             return false;
@@ -371,9 +292,4 @@ public sealed class LibraryMaintenanceService : ILibraryMaintenanceService
         _tags.Save(song.Id, tags);
         return true;
     }
-
-    private static string Clean(string? value) => LibraryRules.CleanTag(value);
-
-    /// <summary>«3/12» es la pista 3; «2024-05-01» es el año 2024.</summary>
-    private static int? ParseLeadingNumber(string? value) => LibraryRules.ParseLeadingNumber(value);
 }

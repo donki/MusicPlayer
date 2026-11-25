@@ -1,9 +1,7 @@
 using Microsoft.Extensions.Logging;
 using MusicPlayer.Models;
-using MusicPlayer.Services;
-using AndroidUri = Android.Net.Uri;
 
-namespace MusicPlayer.Platforms.Android;
+namespace MusicPlayer.Services;
 
 /// <inheritdoc cref="ILyricsService"/>
 /// <remarks>
@@ -14,8 +12,9 @@ namespace MusicPlayer.Platforms.Android;
 public sealed class LyricsService : ILyricsService
 {
     /// <summary>Etiqueta a leer del principio del fichero. Con esto sobra para ID3v2 y FLAC.</summary>
-    private const int MaxHeaderBytes = 2 * 1024 * 1024;
+    public const int MaxHeaderBytes = 2 * 1024 * 1024;
 
+    private readonly IMediaFiles _files;
     private readonly ILogger<LyricsService> _logger;
 
     // Una biblioteca se recorre muchas veces; releer el fichero en cada vuelta a la pantalla no
@@ -23,7 +22,11 @@ public sealed class LyricsService : ILyricsService
     private readonly Dictionary<long, Lyrics> _cache = [];
     private readonly Lock _cacheGate = new();
 
-    public LyricsService(ILogger<LyricsService> logger) => _logger = logger;
+    public LyricsService(IMediaFiles files, ILogger<LyricsService> logger)
+    {
+        _files = files;
+        _logger = logger;
+    }
 
     public async Task<Lyrics> GetAsync(Song song, CancellationToken cancellationToken = default)
     {
@@ -53,18 +56,17 @@ public sealed class LyricsService : ILyricsService
 
         try
         {
-            using var stream = OpenSong(song);
+            using var stream = OpenHeader(song);
             if (stream is null)
                 return Lyrics.Empty;
 
-            var format = song.Format;
-            return format switch
+            return song.Format switch
             {
                 "FLAC" => LyricsFormats.ReadFlac(stream, "etiqueta"),
                 _ => LyricsFormats.ReadId3(stream, "etiqueta"),
             };
         }
-        catch (Exception ex) when (ex is IOException or Java.Lang.SecurityException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Una cancion sin letra legible es lo normal, no un fallo que deba interrumpir a nadie.
             _logger.LogInformation(ex, "Lyrics could not be read for song {SongId}.", song.Id);
@@ -101,13 +103,9 @@ public sealed class LyricsService : ILyricsService
     /// Solo la cabecera del fichero: una etiqueta con la letra ocupa unos kilobytes y no hace falta
     /// traerse a memoria una cancion entera, que puede ser un FLAC de cien megas.
     /// </summary>
-    private static Stream? OpenSong(Song song)
+    private Stream? OpenHeader(Song song)
     {
-        var uri = AndroidUri.Parse(song.ContentUri);
-        if (uri is null)
-            return null;
-
-        using var source = global::Android.App.Application.Context.ContentResolver?.OpenInputStream(uri);
+        using var source = _files.OpenAudio(song);
         if (source is null)
             return null;
 

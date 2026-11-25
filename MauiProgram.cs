@@ -31,13 +31,19 @@ public static class MauiProgram
             new CustomArtService(new HttpClient { Timeout = TimeSpan.FromSeconds(20) }));
         builder.Services.AddSingleton<UpdateService>();
 
+        // Biblioteca, reproduccion, letras y mantenimiento: la logica es comun y lo que toca el
+        // sistema (indice de medios, ficheros, servicio de medios) entra por sus puertos de abajo.
+        builder.Services.AddSingleton<IMusicLibraryService, MusicLibraryService>();
+        builder.Services.AddSingleton<IPlaybackService, PlaybackService>();
+        builder.Services.AddSingleton<ILyricsService, LyricsService>();
+        builder.Services.AddSingleton<ILibraryMaintenanceService, LibraryMaintenanceService>();
+
 #if ANDROID
         builder.Services.AddSingleton<IToastService, Platforms.Android.ToastService>();
         builder.Services.AddSingleton<IMediaAccessService, Platforms.Android.MediaAccessService>();
-        builder.Services.AddSingleton<IMusicLibraryService, Platforms.Android.MusicLibraryService>();
-        builder.Services.AddSingleton<IPlaybackService, Platforms.Android.PlaybackService>();
-        builder.Services.AddSingleton<ILyricsService, Platforms.Android.LyricsService>();
-        builder.Services.AddSingleton<ILibraryMaintenanceService, Platforms.Android.LibraryMaintenanceService>();
+        builder.Services.AddSingleton<IMediaStore, Platforms.Android.AndroidMediaStore>();
+        builder.Services.AddSingleton<IMediaFiles, Platforms.Android.AndroidMediaFiles>();
+        builder.Services.AddSingleton<IMediaServiceStarter, Platforms.Android.MusicServiceStarter>();
 #endif
 
         // Paginas: se resuelven por el contenedor cuando la navegacion lo permite y, si no, por su

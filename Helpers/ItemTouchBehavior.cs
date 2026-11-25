@@ -1,4 +1,8 @@
+#if ANDROID
 using AndroidView = Android.Views.View;
+#else
+using AndroidView = System.Object;
+#endif
 
 namespace MusicPlayer.Helpers;
 
@@ -26,7 +30,9 @@ namespace MusicPlayer.Helpers;
 /// </remarks>
 public sealed class ItemTouchBehavior : PlatformBehavior<View, AndroidView>
 {
+#if ANDROID
     private View? _row;
+#endif
 
     /// <summary>Toque corto sobre la fila.</summary>
     public event EventHandler? Tapped;
@@ -34,6 +40,7 @@ public sealed class ItemTouchBehavior : PlatformBehavior<View, AndroidView>
     /// <summary>Pulsacion mantenida sobre la fila.</summary>
     public event EventHandler? LongPressed;
 
+#if ANDROID
     protected override void OnAttachedTo(View bindable, AndroidView platformView)
     {
         _row = bindable;
@@ -58,4 +65,5 @@ public sealed class ItemTouchBehavior : PlatformBehavior<View, AndroidView>
         e.Handled = true;
         LongPressed?.Invoke(_row, EventArgs.Empty);
     }
+#endif
 }

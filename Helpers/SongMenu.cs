@@ -57,7 +57,7 @@ internal static class SongMenu
         {
             var name = song.ResolveGroupName(preferComposer: false);
             if (name.Length > 0)
-                await Shell.Current.GoToAsync(nameof(ArtistPage),
+                await AppNavigation.GoToAsync(nameof(ArtistPage),
                     new Dictionary<string, object> { [ArtistPage.NameParameter] = name });
         }
         else if (choice == infoText)

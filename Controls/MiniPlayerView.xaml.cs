@@ -87,5 +87,5 @@ public partial class MiniPlayerView : ContentView
     private void OnPreviousClicked(object? sender, EventArgs e) => _playback.Previous();
 
     private async void OnOpenNowPlaying(object? sender, TappedEventArgs e) =>
-        await Shell.Current.GoToAsync("//NowPlayingPage");
+        await AppNavigation.GoToAsync("//NowPlayingPage");
 }

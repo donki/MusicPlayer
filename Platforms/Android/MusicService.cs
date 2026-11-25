@@ -1,4 +1,4 @@
-﻿using Android.App;
+using Android.App;
 using Android.Content;
 using Android.Content.PM;
 using Android.Graphics;
@@ -7,6 +7,7 @@ using Android.OS;
 using Android.Support.V4.Media;
 using Android.Support.V4.Media.Session;
 using Android.Runtime;
+using AndroidX.Core.Content;
 using AndroidX.Media;
 using AndroidX.Media.Session;
 using Microsoft.Extensions.Logging;
@@ -26,13 +27,18 @@ using MediaNotification = AndroidX.Media.App.NotificationCompat;
 namespace MusicPlayer.Platforms.Android;
 
 /// <summary>
-/// Motor de reproduccion y, a la vez, el <c>MediaBrowserService</c> que ve Android Auto.
+/// El <c>MediaBrowserService</c> que ve Android Auto y, dentro, el reproductor de Android.
 /// </summary>
 /// <remarks>
-/// Es deliberadamente una sola pieza. Android Auto, la notificacion, los botones del volante y la
-/// interfaz de la aplicacion mandan sobre la MISMA sesion de medios, asi que hay un unico estado de
-/// reproduccion: lo que se pausa en el coche queda pausado en el telefono, sin sincronizacion que
-/// pueda desfasarse.
+/// <para>Es deliberadamente una sola pieza. Android Auto, la notificacion, los botones del volante y
+/// la interfaz de la aplicacion mandan sobre la MISMA sesion de medios, asi que hay un unico estado
+/// de reproduccion: lo que se pausa en el coche queda pausado en el telefono, sin sincronizacion que
+/// pueda desfasarse.</para>
+///
+/// <para>Que hacer con cada orden (la cola, el foco de audio, los botones del coche, el error sin
+/// biblioteca) lo decide <see cref="PlaybackEngine"/>, que es codigo puro con sus pruebas. Aqui
+/// solo queda lo que habla con Android: <c>MediaPlayer</c>, <c>AudioManager</c>, la sesion, la
+/// notificacion y los elementos del arbol del coche.</para>
 /// </remarks>
 [Service(
     Exported = true,
@@ -40,20 +46,10 @@ namespace MusicPlayer.Platforms.Android;
     ForegroundServiceType = ForegroundService.TypeMediaPlayback)]
 [IntentFilter(["android.media.browse.MediaBrowserService"])]
 [IntentFilter([Intent.ActionMediaButton])]
-public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAudioFocusChangeListener
+public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAudioFocusChangeListener, IPlayerBackend
 {
-    // --- Identificadores del arbol que navega Android Auto ---
-    public const string RootId = BrowseTree.RootId;
-    public const string ArtistsId = BrowseTree.ArtistsId;
-    public const string PlaylistsId = BrowseTree.PlaylistsId;
-    public const string AllSongsId = BrowseTree.AllSongsId;
-    /// <summary>Favoritas en la raiz del coche: es una lista mas, pero merece estar a un toque.</summary>
-    public const string FavoritesId = BrowseTree.FavoritesId;
-
     private const string ChannelId = "playback";
     private const int NotificationId = 1;
-
-    /// <summary>Android Auto no pagina: una lista enorme tarda y se corta sola. Se acota aqui.</summary>
 
     /// <summary>
     /// Quienes han navegado la biblioteca (Android Auto, el Asistente, el Bluetooth del coche, la
@@ -71,62 +67,30 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
     /// <summary>Lado maximo de la caratula que se copia para el coche. La pantalla no pide mas.</summary>
     private const int AutoArtSize = 512;
 
-    /// <summary>Albumes de los que ya se sabe que no tienen caratula, para no volver a abrirlos.</summary>
-    private readonly HashSet<long> _albumesSinCaratula = [];
-
-    /// <summary>Las acciones propias que Android Auto pinta como botones.</summary>
-    private const string ShuffleAction = "com.socratic.musicplayer.SHUFFLE";
-    private const string RepeatAction = "com.socratic.musicplayer.REPEAT";
-    private const string FavoriteAction = "com.socratic.musicplayer.FAVORITE";
-
-    /// <summary>Volumen al que baja la musica cuando otra app pide foco temporal (un aviso del GPS).</summary>
-    private const float DuckVolume = 0.2f;
-
-    /// <summary>Antes de este punto, «anterior» va a la pista previa; despues, al principio de esta.</summary>
-    private static readonly TimeSpan RestartThreshold = TimeSpan.FromSeconds(3);
-
-    /// <summary>
-    /// Instancia viva del servicio. El puente <see cref="PlaybackService"/> la usa para mandar
-    /// ordenes sin tener que enlazarse: es el mismo proceso.
-    /// </summary>
-    public static MusicService? Instance { get; private set; }
-
-    /// <summary>Cambio de pista, de estado o de cola, venga de donde venga la orden.</summary>
-    public static event EventHandler? StateChanged;
-
-    /// <summary>
-    /// Cola pedida antes de que el servicio existiera. Al pulsar una cancion con el servicio aun
-    /// sin arrancar, la orden se deja aqui y el servicio la recoge en <c>OnCreate</c>.
-    /// </summary>
-    public static (IReadOnlyList<Song> Queue, int Index, bool AutoPlay)? PendingRequest { get; set; }
+    private const string ErrorLabelExtra = "android.media.extras.ERROR_RESOLUTION_ACTION_LABEL";
+    private const string ErrorIntentExtra = "android.media.extras.ERROR_RESOLUTION_ACTION_INTENT";
+    private const string EmptyLibraryItemId = "empty-library";
 
     private MediaSessionCompat? _session;
     private MediaPlayer? _player;
     private AudioManager? _audioManager;
     private AudioFocusRequestClass? _focusRequest;
     private ILogger? _logger;
-
-    /// <summary>Cola, orden, aleatorio y repeticion: codigo puro con sus pruebas.</summary>
-    private readonly PlaybackQueue _queue = new();
+    private PlaybackEngine? _engine;
+    private CarArt<AndroidUri>? _carArt;
     private bool _isForeground;
-    private bool _wasPlayingBeforeFocusLoss;
 
-    /// <summary>
-    /// La pista se deja cargada y en pausa, sin sonar. Es lo que hace falta al abrir la aplicacion
-    /// para recuperar la ultima cancion: aparece lista para darle al play, pero nadie quiere que un
-    /// reproductor se ponga a sonar solo al abrirlo.
-    /// </summary>
-    private bool _startPaused;
+    /// <summary>Arranca el servicio en primer plano (lo pide el puente al mandar reproducir).</summary>
+    public static void EnsureStarted()
+    {
+        var context = global::Android.App.Application.Context;
+        var intent = new Intent(context, typeof(MusicService));
+        ContextCompat.StartForegroundService(context, intent);
+    }
 
-    public bool Shuffle => _queue.Shuffle;
+    private Song? Current => _engine?.Current;
 
-    public RepeatMode Repeat => _queue.Repeat;
-
-    public IReadOnlyList<Song> Queue => _queue.Songs;
-
-    public Song? Current => _queue.Current;
-
-    public int QueueIndex => _queue.QueueIndex;
+    bool IPlayerBackend.HasPlayer => _player is not null;
 
     public bool IsPlaying
     {
@@ -158,8 +122,6 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         }
     }
 
-    public TimeSpan Duration => Current?.Duration ?? TimeSpan.Zero;
-
     // ==================================================================================
     //  Ciclo de vida del servicio
     // ==================================================================================
@@ -167,10 +129,10 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
     public override void OnCreate()
     {
         base.OnCreate();
-        Instance = this;
 
         _logger = ServiceHelper.GetService<ILoggerFactory>()?.CreateLogger(nameof(MusicService));
         _audioManager = (AudioManager?)GetSystemService(AudioService);
+        _carArt = new CarArt<AndroidUri>(CarpetaParaElCoche, UriCompartida, GuardarCaratula, IconoDeRecurso, _logger);
 
         CreateNotificationChannel();
 
@@ -179,21 +141,9 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         _session.Active = true;
         SessionToken = _session.SessionToken;
 
-        var settings = ServiceHelper.GetService<ISettingsService>();
-        if (settings is not null)
-        {
-            _queue.SetShuffle(settings.Shuffle);
-            _queue.Repeat = (RepeatMode)settings.RepeatMode;
-        }
-
-        // El corazon del coche y sus listas tienen que reflejar lo que se marque en el movil.
-        if (ServiceHelper.GetService<IPlaylistService>() is { } playlists)
-            playlists.PlaylistsChanged += OnPlaylistsChanged;
-
-        // Y la biblioteca: si el coche estaba enseñando «sin permiso» o «sin musica» y en el movil
-        // se concede el permiso o se explora, el arbol se rehace y el error se quita.
-        if (ServiceHelper.GetService<IMusicLibraryService>() is { } libraryService)
-            libraryService.LibraryChanged += OnLibraryChanged;
+        _engine = new PlaybackEngine(this, () => ServiceHelper.Services, _logger);
+        PlaybackEngine.Instance = _engine;
+        _engine.Initialize();
 
         // Los controladores conocidos que esten instalados reciben permiso sobre las imagenes
         // desde el principio, sin esperar a que naveguen la biblioteca: la interfaz del sistema
@@ -208,85 +158,8 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
             }
         }
 
-        PublishPlaybackState();
-
-        if (PendingRequest is { } pending)
-        {
-            PendingRequest = null;
-            PlayQueue(pending.Queue, pending.Index, pending.AutoPlay);
-        }
-    }
-
-    private void OnPlaylistsChanged(object? sender, EventArgs e)
-    {
-        PublishPlaybackState();
-        NotifyChildrenChanged(PlaylistsId);
-        NotifyChildrenChanged(FavoritesId);
-    }
-
-    private void OnLibraryChanged(object? sender, EventArgs e)
-    {
-        _browseError = null;
-        PublishPlaybackState();
-        NotifyChildrenChanged(RootId);
-    }
-
-    // ==================================================================================
-    //  Cuando el coche no puede enseñar nada: decirselo, no dejarlo en blanco
-    // ==================================================================================
-
-    /// <summary>
-    /// Lo que impide cargar la biblioteca ahora mismo, o null si no hay problema. Se publica en
-    /// el estado de reproduccion como error con accion de resolucion, que es lo que Android Auto
-    /// enseña en pantalla (con un boton que abre la aplicacion en el movil).
-    /// </summary>
-    /// <remarks>
-    /// Google rechazo la 202608283 por «unable to load content on the Android Auto environment»
-    /// (2026-09-14): el revisor abre Auto sin haber abierto nunca la aplicacion en el movil, el
-    /// permiso de audio no esta concedido, la biblioteca no se puede leer y el coche veia cuatro
-    /// carpetas vacias sin explicacion. Las Auto App Quality Guidelines piden justo esto: un
-    /// mensaje claro y una forma de resolverlo desde el telefono.
-    /// </remarks>
-    private string? _browseError;
-
-    private const string ErrorLabelExtra = "android.media.extras.ERROR_RESOLUTION_ACTION_LABEL";
-    private const string ErrorIntentExtra = "android.media.extras.ERROR_RESOLUTION_ACTION_INTENT";
-    private const string EmptyLibraryItemId = "empty-library";
-
-    /// <summary>Comprueba permiso y contenido antes de construir el arbol; deja el motivo en <see cref="_browseError"/>.</summary>
-    private bool CanBrowse(IMusicLibraryService library, ILocalizationService? localization)
-    {
-        var access = ServiceHelper.GetService<IMediaAccessService>();
-        if (access is not null && !access.IsGrantedAsync().GetAwaiter().GetResult())
-        {
-            _browseError = localization?["AutoNoPermission"] ?? "Open Music Player on the phone and allow access to your music.";
-            PublishPlaybackState();
-            return false;
-        }
-
-        // Si se concedio el permiso mientras el coche enseñaba el error, hay que retirarlo del
-        // estado publicado: si no, Auto sigue con el aviso aunque el arbol ya se pueda cargar.
-        var hadError = _browseError is not null;
-        _browseError = null;
-        if (hadError)
-            PublishPlaybackState();
-
-        if (!library.HasScanned || hadError)
-            library.ScanAsync().GetAwaiter().GetResult();
-
-        return true;
-    }
-
-    /// <summary>Un unico elemento que explica que no hay musica, en vez de una pantalla vacia.</summary>
-    private MediaBrowserCompat.MediaItem EmptyLibraryItem(ILocalizationService? localization)
-    {
-        var description = new MediaDescriptionCompat.Builder()
-            .SetMediaId(EmptyLibraryItemId)!
-            .SetTitle(localization?["EmptyLibraryTitle"] ?? "No music found")!
-            .SetSubtitle(localization?["AutoEmptyLibrary"] ?? "Copy audio files to the phone and open Music Player once.")!
-            .SetIconUri(IconoDeRecurso(Resource.Drawable.ic_auto_playlist))!
-            .Build()!;
-        return new MediaBrowserCompat.MediaItem(description, MediaBrowserCompat.MediaItem.FlagPlayable);
+        _engine.PublishState();
+        _engine.RunPendingRequest();
     }
 
     /// <summary>El intent que abre la aplicacion en el movil, como accion de resolucion del error.</summary>
@@ -319,18 +192,14 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
 
     public override void OnDestroy()
     {
-        if (ServiceHelper.GetService<IPlaylistService>() is { } playlists)
-            playlists.PlaylistsChanged -= OnPlaylistsChanged;
-
-        AbandonAudioFocus();
-        ReleasePlayer();
+        _engine?.Shutdown();
 
         _session?.SetCallback(null);
         _session?.Release();
         _session = null;
 
-        if (ReferenceEquals(Instance, this))
-            Instance = null;
+        if (ReferenceEquals(PlaybackEngine.Instance, _engine))
+            PlaybackEngine.Instance = null;
 
         base.OnDestroy();
     }
@@ -357,7 +226,7 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         extras.PutInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 2);
         extras.PutInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1);
 
-        return new BrowserRoot(RootId, extras);
+        return new BrowserRoot(BrowseTree.RootId, extras);
     }
 
     public override void OnLoadChildren(string? parentId, Result? result)
@@ -375,18 +244,12 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
 
             try
             {
-                var library = ServiceHelper.GetService<IMusicLibraryService>();
-                var playlists = ServiceHelper.GetService<IPlaylistService>();
-                var localization = ServiceHelper.GetService<ILocalizationService>();
-
-                // Android Auto puede arrancar el proceso sin que la interfaz se haya abierto
-                // nunca: la biblioteca todavia esta vacia y hay que leerla aqui. Y si no se puede
-                // (sin permiso), se publica el error en vez de devolver carpetas vacias.
-                if (library is not null && CanBrowse(library, localization))
+                if (_engine?.Browse(parentId) is { } browse)
                 {
-                    items = BuildChildren(parentId, library, playlists, localization);
-                    if (parentId == RootId && library.Songs.Count == 0)
-                        items = [EmptyLibraryItem(localization)];
+                    if (browse.EmptyNotice is { } notice)
+                        items = [EmptyLibraryItem(notice.Title, notice.Subtitle)];
+                    else if (browse.Library is { } library)
+                        items = browse.Nodes.Select(node => ToMediaItem(node, library)).ToList();
                 }
             }
             catch (Exception ex)
@@ -398,38 +261,21 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         });
     }
 
-    /// <summary>El arbol sale de <see cref="BrowseTree"/>; aqui solo se le ponen las imagenes.</summary>
-    private List<MediaBrowserCompat.MediaItem> BuildChildren(
-        string? parentId,
-        IMusicLibraryService? library,
-        IPlaylistService? playlists,
-        ILocalizationService? localization)
+    /// <summary>Un unico elemento que explica que no hay musica, en vez de una pantalla vacia.</summary>
+    private MediaBrowserCompat.MediaItem EmptyLibraryItem(string title, string subtitle)
     {
-        if (library is null)
-            return [];
-
-        return BrowseTree.Children(parentId, library, playlists, localization)
-            .Select(node => ToMediaItem(node, library))
-            .ToList();
+        var description = new MediaDescriptionCompat.Builder()
+            .SetMediaId(EmptyLibraryItemId)!
+            .SetTitle(title)!
+            .SetSubtitle(subtitle)!
+            .SetIconUri(IconoDeRecurso(Resource.Drawable.ic_auto_playlist))!
+            .Build()!;
+        return new MediaBrowserCompat.MediaItem(description, MediaBrowserCompat.MediaItem.FlagPlayable);
     }
 
     private MediaBrowserCompat.MediaItem ToMediaItem(BrowseNode node, IMusicLibraryService library)
     {
-        var icon = node.Icon switch
-        {
-            BrowseIcon.Favorites => IconoDeRecurso(Resource.Drawable.ic_auto_favorite_on),
-            BrowseIcon.Artist => ImagenParaElCoche(node.Artist?.ImagePath)
-                ?? PrimeraCaratula(node.Songs ?? [], library)
-                ?? IconoDeRecurso(Resource.Drawable.ic_auto_artist),
-            BrowseIcon.Playlist => PrimeraCaratula(node.Songs ?? [], library)
-                ?? IconoDeRecurso(Resource.Drawable.ic_auto_playlist),
-            // Como en el movil: su caratula, si no la foto del grupo, y si no un icono neutro (sin
-            // nada, el coche pinta un triangulo de aviso).
-            BrowseIcon.Song => CaratulaParaElCoche(node.Song!, library)
-                ?? ImagenDelGrupo(node.Song!, library)
-                ?? IconoDeRecurso(Resource.Drawable.ic_auto_song),
-            _ => null,
-        };
+        var icon = _carArt?.ForNode(node, library);
 
         var builder = new MediaDescriptionCompat.Builder()
             .SetMediaId(node.MediaId)!
@@ -443,134 +289,34 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
             node.Playable ? MediaBrowserCompat.MediaItem.FlagPlayable : MediaBrowserCompat.MediaItem.FlagBrowsable);
     }
 
-    /// <summary>
-    /// La imagen de un grupo, en una direccion que <b>otra aplicacion</b> pueda abrir.
-    /// </summary>
-    /// <remarks>
-    /// <para>Antes se pasaba un <c>file://</c> a la foto guardada. En el movil se veia —es la misma
-    /// aplicacion— y en el coche no: Android Auto corre en otro proceso y no puede leer un fichero
-    /// privado nuestro. Por eso las caratulas de las canciones si salian, porque esas son
-    /// <c>content://media/…</c> del sistema, que puede leer cualquiera.</para>
-    ///
-    /// <para>Ahora se sirve por el <c>FileProvider</c> de la aplicacion y se le da permiso de
-    /// lectura a quien esta navegando. El fichero se copia antes a la carpeta de <b>cache</b>
-    /// porque es la unica que el proveedor tiene declarada; la carpeta de datos, donde vive la
-    /// imagen original, no esta.</para>
-    /// </remarks>
-    private AndroidUri? ImagenParaElCoche(string? imagePath)
-    {
-        if (string.IsNullOrEmpty(imagePath) || !System.IO.File.Exists(imagePath))
-            return null;
-
-        try
-        {
-            var copia = System.IO.Path.Combine(CarpetaParaElCoche(), System.IO.Path.GetFileName(imagePath));
-            if (!System.IO.File.Exists(copia) ||
-                System.IO.File.GetLastWriteTimeUtc(copia) < System.IO.File.GetLastWriteTimeUtc(imagePath))
-            {
-                System.IO.File.Copy(imagePath, copia, overwrite: true);
-            }
-
-            return UriCompartida(copia);
-        }
-        catch (Exception ex)
-        {
-            // Sin imagen se ve el marcador generico, que es mucho mejor que quedarse sin lista.
-            _logger?.LogWarning(ex, "No se pudo preparar la imagen de grupo para el coche.");
-            return null;
-        }
-    }
+    private static string CarpetaParaElCoche() => System.IO.Path.Combine(FileSystem.CacheDirectory, AutoArtFolder);
 
     /// <summary>
-    /// La caratula de una cancion, en una direccion que el coche pueda abrir.
+    /// Guarda la caratula del album reducida para el coche. <c>false</c> si el album no tiene.
+    /// Sin la foto del grupo como reserva: la copia se comparte entre todas las canciones del album
+    /// y en un recopilatorio la foto de un grupo no vale para las demas.
     /// </summary>
-    /// <remarks>
-    /// <para>Se daba por hecho que la caratula del indice de medios
-    /// (<c>content://media/external/audio/albumart/…</c>) la podia leer cualquiera, y no: desde
-    /// Android 13 el proveedor de medios exige al que la abre el permiso de leer audio, y Android
-    /// Auto no lo tiene. Nosotros si, asi que la abrimos aqui, la reducimos y la guardamos en la
-    /// cache; de ahi se sirve como las imagenes de grupo, por el proveedor propio y con permiso
-    /// dado a quien navega.</para>
-    ///
-    /// <para>La imagen puesta a mano manda sobre la del album, igual que en el movil.</para>
-    /// </remarks>
-    private AndroidUri? CaratulaParaElCoche(Song song, IMusicLibraryService library)
+    private bool GuardarCaratula(Song song, string copia)
     {
-        if (library.GetCustomArtPath(song) is { } propia)
-            return ImagenParaElCoche(propia);
+        using var bitmap = LoadAlbumArt(song, fallbackToArtist: false);
+        if (bitmap is null)
+            return false;
 
-        if (song.AlbumId <= 0)
-            return null;
+        var scale = Math.Min(1f, (float)AutoArtSize / Math.Max(bitmap.Width, bitmap.Height));
+        using var scaled = scale < 1f
+            ? Bitmap.CreateScaledBitmap(bitmap, (int)(bitmap.Width * scale), (int)(bitmap.Height * scale), true)
+            : null;
 
-        lock (_albumesSinCaratula)
-        {
-            if (_albumesSinCaratula.Contains(song.AlbumId))
-                return null;
-        }
-
-        try
-        {
-            var copia = System.IO.Path.Combine(CarpetaParaElCoche(), $"album-{song.AlbumId}.jpg");
-            if (!System.IO.File.Exists(copia))
-            {
-                using var bitmap = LoadAlbumArt(song, fallbackToArtist: false);
-                if (bitmap is null)
-                {
-                    lock (_albumesSinCaratula)
-                        _albumesSinCaratula.Add(song.AlbumId);
-                    return null;
-                }
-
-                var scale = Math.Min(1f, (float)AutoArtSize / Math.Max(bitmap.Width, bitmap.Height));
-                using var scaled = scale < 1f
-                    ? Bitmap.CreateScaledBitmap(bitmap, (int)(bitmap.Width * scale), (int)(bitmap.Height * scale), true)
-                    : null;
-
-                using var stream = System.IO.File.Create(copia);
-                (scaled ?? bitmap).Compress(Bitmap.CompressFormat.Jpeg!, 85, stream);
-            }
-
-            return UriCompartida(copia);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning(ex, "No se pudo preparar la caratula del album {AlbumId} para el coche.", song.AlbumId);
-            return null;
-        }
-    }
-
-    /// <summary>La caratula de la primera cancion que tenga una, o <c>null</c>.</summary>
-    private AndroidUri? PrimeraCaratula(IEnumerable<Song> songs, IMusicLibraryService library)
-    {
-        foreach (var song in songs)
-        {
-            if (CaratulaParaElCoche(song, library) is { } art)
-                return art;
-        }
-
-        return null;
-    }
-
-    /// <summary>La foto del grupo de la cancion, si el grupo tiene una puesta o descargada.</summary>
-    private AndroidUri? ImagenDelGrupo(Song song, IMusicLibraryService library)
-    {
-        var name = song.ResolveGroupName(preferComposer: false);
-        return name.Length > 0 ? ImagenParaElCoche(library.FindArtist(name)?.ImagePath) : null;
-    }
-
-    private static string CarpetaParaElCoche()
-    {
-        var carpeta = System.IO.Path.Combine(FileSystem.CacheDirectory, AutoArtFolder);
-        System.IO.Directory.CreateDirectory(carpeta);
-        return carpeta;
+        using var stream = System.IO.File.Create(copia);
+        (scaled ?? bitmap).Compress(Bitmap.CompressFormat.Jpeg!, 85, stream);
+        return true;
     }
 
     /// <summary>Direccion del proveedor propio para un fichero de la cache, con permiso de lectura
     /// para todos los que han navegado la biblioteca.</summary>
     private AndroidUri? UriCompartida(string path)
     {
-        var uri = AndroidX.Core.Content.FileProvider.GetUriForFile(
-            this, $"{PackageName}.fileProvider", new Java.IO.File(path));
+        var uri = AndroidX.Core.Content.FileProvider.GetUriForFile(this, $"{PackageName}.fileProvider", new Java.IO.File(path));
         if (uri is null)
             return null;
 
@@ -596,6 +342,22 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
     /// <summary>Un icono de la propia aplicacion como direccion que el coche entiende.</summary>
     private AndroidUri? IconoDeRecurso(int drawable) =>
         AndroidUri.Parse($"android.resource://{PackageName}/{drawable}");
+
+    private AndroidUri? IconoDeRecurso(CarIcon icon) => IconoDeRecurso(Drawable(icon));
+
+    private static int Drawable(CarIcon icon) => icon switch
+    {
+        CarIcon.FavoriteOn => Resource.Drawable.ic_auto_favorite_on,
+        CarIcon.Favorite => Resource.Drawable.ic_auto_favorite,
+        CarIcon.ShuffleOn => Resource.Drawable.ic_auto_shuffle_on,
+        CarIcon.Shuffle => Resource.Drawable.ic_auto_shuffle,
+        CarIcon.RepeatOneOn => Resource.Drawable.ic_auto_repeat_one_on,
+        CarIcon.RepeatOn => Resource.Drawable.ic_auto_repeat_on,
+        CarIcon.Repeat => Resource.Drawable.ic_auto_repeat,
+        CarIcon.Artist => Resource.Drawable.ic_auto_artist,
+        CarIcon.Playlist => Resource.Drawable.ic_auto_playlist,
+        _ => Resource.Drawable.ic_auto_song,
+    };
 
     private bool IsPackageInstalled(string packageName)
     {
@@ -674,163 +436,11 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
     }
 
     // ==================================================================================
-    //  Ordenes de reproduccion
+    //  Reproductor (IPlayerBackend)
     // ==================================================================================
 
-    public void PlayQueue(IReadOnlyList<Song> queue, int index, bool autoPlay = true)
+    bool IPlayerBackend.Open(Song song)
     {
-        _queue.Load(queue, index);
-        StartCurrent(autoPlay);
-    }
-
-    public void PlayFromMediaId(string? mediaId)
-    {
-        var library = ServiceHelper.GetService<IMusicLibraryService>();
-        if (library is not null && BrowseTree.QueueFor(mediaId, library, ServiceHelper.GetService<IPlaylistService>()) is { } pick)
-            PlayQueue(pick.Queue, pick.Index);
-    }
-
-    /// <summary>Reproduce lo que mejor case con lo que el usuario ha pedido por voz.</summary>
-    public void PlayFromSearch(string? query)
-    {
-        var library = ServiceHelper.GetService<IMusicLibraryService>();
-        if (library is null)
-            return;
-
-        var queue = LibraryRules.ResolveVoiceQuery(library.Artists, library.Songs, query);
-        if (queue.Count > 0)
-            PlayQueue(queue, 0);
-    }
-
-    public void TogglePlayPause()
-    {
-        if (IsPlaying)
-            Pause();
-        else
-            Resume();
-    }
-
-    public void Resume()
-    {
-        if (_player is null)
-        {
-            if (Current is not null)
-                StartCurrent();
-            return;
-        }
-
-        if (!RequestAudioFocus())
-            return;
-
-        try
-        {
-            _player.Start();
-            EnterForeground();
-            PublishPlaybackState();
-        }
-        catch (Java.Lang.IllegalStateException ex)
-        {
-            _logger?.LogWarning(ex, "Playback could not be resumed.");
-        }
-    }
-
-    public void Pause()
-    {
-        try
-        {
-            _player?.Pause();
-        }
-        catch (Java.Lang.IllegalStateException ex)
-        {
-            _logger?.LogWarning(ex, "Playback could not be paused.");
-        }
-
-        LeaveForeground();
-        PublishPlaybackState();
-    }
-
-    public void Next() => Advance(userRequested: true);
-
-    public void Previous()
-    {
-        // Si la cancion acaba de empezar se va a la anterior; si no, se vuelve a su principio.
-        if (Position > RestartThreshold)
-        {
-            SeekTo(TimeSpan.Zero);
-            return;
-        }
-
-        if (_queue.MovePrevious())
-            StartCurrent();
-    }
-
-    public void SeekTo(TimeSpan position)
-    {
-        try
-        {
-            _player?.SeekTo((int)position.TotalMilliseconds);
-            PublishPlaybackState();
-        }
-        catch (Java.Lang.IllegalStateException ex)
-        {
-            _logger?.LogWarning(ex, "The player could not seek.");
-        }
-    }
-
-    public void StopPlayback()
-    {
-        AbandonAudioFocus();
-        ReleasePlayer();
-        _queue.Stop();
-        LeaveForeground(removeNotification: true);
-        PublishPlaybackState();
-        StopSelf();
-    }
-
-    public void SetShuffle(bool enabled)
-    {
-        // Se rehace el orden dejando la cancion actual donde esta: cambiar el modo no debe cortar
-        // lo que esta sonando.
-        if (!_queue.SetShuffle(enabled))
-            return;
-
-        var settings = ServiceHelper.GetService<ISettingsService>();
-        if (settings is not null)
-            settings.Shuffle = enabled;
-
-        PublishPlaybackState();
-    }
-
-    public void SetRepeat(RepeatMode mode)
-    {
-        _queue.Repeat = mode;
-
-        var settings = ServiceHelper.GetService<ISettingsService>();
-        if (settings is not null)
-            settings.RepeatMode = (int)mode;
-
-        PublishPlaybackState();
-    }
-
-    // ==================================================================================
-    //  Motor
-    // ==================================================================================
-
-    private void StartCurrent(bool autoPlay = true)
-    {
-        var song = Current;
-        if (song is null)
-            return;
-
-        // Cargando en pausa NO se pide el foco de audio: abrir Music Player no puede callar lo que
-        // este sonando en otra aplicacion.
-        if (autoPlay && !RequestAudioFocus())
-            return;
-
-        _startPaused = !autoPlay;
-
-        ReleasePlayer();
-
         try
         {
             _player = new MediaPlayer();
@@ -846,85 +456,27 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
 
             _player.SetDataSource(this, AndroidUri.Parse(song.ContentUri)!);
             _player.PrepareAsync();
-
-            var settings = ServiceHelper.GetService<ISettingsService>();
-            if (settings is not null)
-                settings.LastSongId = song.Id;
-
-            PublishMetadata(song);
-            PublishPlaybackState();
+            return true;
         }
         catch (Exception ex) when (ex is Java.IO.IOException or Java.Lang.IllegalArgumentException or Java.Lang.SecurityException)
         {
-            // Formato no soportado o fichero desaparecido: se avisa y se pasa a la siguiente en vez
-            // de dejar el reproductor mudo sin explicacion (constitucion 10).
             _logger?.LogWarning(ex, "The file for song {SongId} could not be opened.", song.Id);
-            ReportPlaybackFailure();
-            Advance(userRequested: false);
+            return false;
         }
     }
 
-    private void OnPlayerPrepared(object? sender, EventArgs e)
-    {
-        if (_startPaused)
-        {
-            // Cargada y lista, pero muda hasta que el usuario pulse play.
-            _startPaused = false;
-            PublishPlaybackState();
-            return;
-        }
+    private void OnPlayerPrepared(object? sender, EventArgs e) => _engine?.OnPrepared();
 
-        try
-        {
-            _player?.Start();
-            EnterForeground();
-        }
-        catch (Java.Lang.IllegalStateException ex)
-        {
-            _logger?.LogWarning(ex, "Playback could not start after preparing.");
-        }
-
-        PublishPlaybackState();
-    }
-
-    private void OnPlayerCompletion(object? sender, EventArgs e)
-    {
-        if (Repeat == RepeatMode.One)
-        {
-            SeekTo(TimeSpan.Zero);
-            Resume();
-            return;
-        }
-
-        Advance(userRequested: false);
-    }
+    private void OnPlayerCompletion(object? sender, EventArgs e) => _engine?.OnCompletion();
 
     private void OnPlayerError(object? sender, MediaPlayer.ErrorEventArgs e)
     {
         _logger?.LogWarning("The player reported error {What}/{Extra}.", e.What, e.Extra);
         e.Handled = true;
-        ReportPlaybackFailure();
-        Advance(userRequested: false);
+        _engine?.OnError();
     }
 
-    /// <summary>Pasa a la siguiente pista respetando el modo de repeticion.</summary>
-    private void Advance(bool userRequested)
-    {
-        if (_queue.IsEmpty)
-            return;
-
-        if (!_queue.MoveNext(userRequested))
-        {
-            // Fin de la cola sin repeticion: se para, no se vuelve a empezar en silencio.
-            Pause();
-            SeekTo(TimeSpan.Zero);
-            return;
-        }
-
-        StartCurrent();
-    }
-
-    private void ReleasePlayer()
+    void IPlayerBackend.Release()
     {
         if (_player is null)
             return;
@@ -947,18 +499,57 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         _player = null;
     }
 
-    private void ReportPlaybackFailure()
+    bool IPlayerBackend.Start()
     {
-        var message = ServiceHelper.GetService<ILocalizationService>()?["PlaybackFailed"];
-        if (!string.IsNullOrEmpty(message))
-            ServiceHelper.GetService<IToastService>()?.Show(message);
+        try
+        {
+            _player?.Start();
+            return true;
+        }
+        catch (Java.Lang.IllegalStateException ex)
+        {
+            _logger?.LogWarning(ex, "Playback could not start.");
+            return false;
+        }
     }
+
+    void IPlayerBackend.Pause()
+    {
+        try
+        {
+            _player?.Pause();
+        }
+        catch (Java.Lang.IllegalStateException ex)
+        {
+            _logger?.LogWarning(ex, "Playback could not be paused.");
+        }
+    }
+
+    bool IPlayerBackend.Seek(TimeSpan position)
+    {
+        try
+        {
+            _player?.SeekTo((int)position.TotalMilliseconds);
+            return true;
+        }
+        catch (Java.Lang.IllegalStateException ex)
+        {
+            _logger?.LogWarning(ex, "The player could not seek.");
+            return false;
+        }
+    }
+
+    void IPlayerBackend.SetVolume(float volume) => _player?.SetVolume(volume, volume);
+
+    void IPlayerBackend.StopService() => StopSelf();
+
+    void IPlayerBackend.NotifyChildrenChanged(string parentId) => NotifyChildrenChanged(parentId);
 
     // ==================================================================================
     //  Foco de audio
     // ==================================================================================
 
-    private bool RequestAudioFocus()
+    bool IPlayerBackend.RequestAudioFocus()
     {
         if (_audioManager is null)
             return true;
@@ -987,7 +578,7 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         return granted == AudioFocusRequest.Granted;
     }
 
-    private void AbandonAudioFocus()
+    void IPlayerBackend.AbandonAudioFocus()
     {
         if (_audioManager is null)
             return;
@@ -1007,40 +598,24 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
 
     public void OnAudioFocusChange(AudioFocus focusChange)
     {
-        switch (focusChange)
+        AudioFocusChange? change = focusChange switch
         {
-            case AudioFocus.Loss:
-                _wasPlayingBeforeFocusLoss = false;
-                Pause();
-                break;
+            AudioFocus.Loss => AudioFocusChange.Loss,
+            AudioFocus.LossTransient => AudioFocusChange.LossTransient,
+            AudioFocus.LossTransientCanDuck => AudioFocusChange.LossTransientCanDuck,
+            AudioFocus.Gain => AudioFocusChange.Gain,
+            _ => null,
+        };
 
-            case AudioFocus.LossTransient:
-                _wasPlayingBeforeFocusLoss = IsPlaying;
-                Pause();
-                break;
-
-            case AudioFocus.LossTransientCanDuck:
-                // Un aviso del navegador no tiene por que cortar la musica: basta con bajarla.
-                _player?.SetVolume(DuckVolume, DuckVolume);
-                break;
-
-            case AudioFocus.Gain:
-                _player?.SetVolume(1f, 1f);
-                if (_wasPlayingBeforeFocusLoss)
-                {
-                    _wasPlayingBeforeFocusLoss = false;
-                    Resume();
-                }
-
-                break;
-        }
+        if (change is { } value)
+            _engine?.OnAudioFocusChange(value);
     }
 
     // ==================================================================================
     //  Sesion de medios y notificacion
     // ==================================================================================
 
-    private void PublishMetadata(Song song)
+    void IPlayerBackend.PublishMetadata(Song song)
     {
         if (_session is null)
             return;
@@ -1059,7 +634,7 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
             // La direccion, para quien sepa abrirla, y el mapa de bits, para quien no: el coche
             // lee el que le venga mejor. La sesion reduce el mapa de bits sola antes de enviarlo.
             // Como en el movil: sin caratula propia, la foto del grupo.
-            if ((CaratulaParaElCoche(song, library) ?? ImagenDelGrupo(song, library)) is { } art)
+            if (_carArt?.ForSong(song, library) is { } art)
             {
                 builder.PutString(MediaMetadataCompat.MetadataKeyAlbumArtUri, art.ToString());
                 builder.PutString(MediaMetadataCompat.MetadataKeyDisplayIconUri, art.ToString());
@@ -1075,14 +650,10 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         _session.SetMetadata(builder.Build());
     }
 
-    private void PublishPlaybackState()
+    void IPlayerBackend.PublishState(PlaybackSnapshot snapshot)
     {
         if (_session is not null)
         {
-            var stateCode = IsPlaying ? PlaybackStateCompat.StatePlaying
-                : Current is null ? PlaybackStateCompat.StateStopped
-                : PlaybackStateCompat.StatePaused;
-
             var state = new PlaybackStateCompat.Builder()
                 .SetActions(
                     PlaybackStateCompat.ActionPlay |
@@ -1096,73 +667,38 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
                     PlaybackStateCompat.ActionPlayFromSearch |
                     PlaybackStateCompat.ActionSetShuffleMode |
                     PlaybackStateCompat.ActionSetRepeatMode)!
-                .SetState(stateCode, (long)Position.TotalMilliseconds, IsPlaying ? 1.0f : 0f)!;
+                .SetState(snapshot.Status switch
+                {
+                    PlaybackStatus.Playing => PlaybackStateCompat.StatePlaying,
+                    PlaybackStatus.Paused => PlaybackStateCompat.StatePaused,
+                    PlaybackStatus.Error => PlaybackStateCompat.StateError,
+                    _ => PlaybackStateCompat.StateStopped,
+                }, (long)snapshot.Position.TotalMilliseconds, snapshot.Speed)!;
 
-            // Aleatorio y repetir, como BOTONES.
-            //
-            // No basta con declarar ActionSetShuffleMode / ActionSetRepeatMode y llamar a
-            // SetShuffleMode / SetRepeatMode —que ya se hacia—: eso le dice al coche en que modo
-            // estamos, pero Android Auto no dibuja ningun control por ello. Los unicos botones que
-            // pinta ademas de los de siempre son las ACCIONES PROPIAS de la sesion, y por eso alli
-            // no habia forma de poner una lista en aleatorio ni de repetir una cancion.
-            //
-            // El estado se cuenta en el icono y en el rotulo, porque un boton que no dice como esta
-            // obliga a probarlo para averiguarlo. Android Auto tiñe todos estos iconos de blanco
-            // —comprobado en el Desktop Head Unit—, asi que el color no vale para nada: el icono de
-            // "activado" lleva el glifo recortado sobre un disco lleno, que se distingue por forma.
-            //
-            // Orden: favorita, aleatorio, repetir. El coche los pinta de izquierda a derecha tal
-            // como se añaden.
-            var textos = ServiceHelper.GetService<ILocalizationService>();
-
-            // Favorita: corazon lleno si la cancion esta en la lista, vacio si no.
-            var esFavorita = Current is { } sonando &&
-                (ServiceHelper.GetService<IPlaylistService>()?.IsFavorite(sonando.Id) ?? false);
-
-            state.AddCustomAction(new PlaybackStateCompat.CustomAction.Builder(
-                    FavoriteAction,
-                    textos?[esFavorita ? "AutoFavoriteOn" : "AutoFavoriteOff"] ?? (esFavorita ? "Favorite" : "Add to favorites"),
-                    esFavorita ? Resource.Drawable.ic_auto_favorite_on : Resource.Drawable.ic_auto_favorite)
-                .Build());
-
-            state.AddCustomAction(new PlaybackStateCompat.CustomAction.Builder(
-                    ShuffleAction,
-                    textos?[Shuffle ? "AutoShuffleOn" : "AutoShuffleOff"] ?? (Shuffle ? "Shuffle: on" : "Shuffle: off"),
-                    Shuffle ? Resource.Drawable.ic_auto_shuffle_on : Resource.Drawable.ic_auto_shuffle)
-                .Build());
-
-            var (repeatIcon, repeatKey) = Repeat switch
+            foreach (var action in snapshot.Actions)
             {
-                RepeatMode.One => (Resource.Drawable.ic_auto_repeat_one_on, "AutoRepeatOne"),
-                RepeatMode.All => (Resource.Drawable.ic_auto_repeat_on, "AutoRepeatAll"),
-                _ => (Resource.Drawable.ic_auto_repeat, "AutoRepeatOff"),
-            };
-
-            state.AddCustomAction(new PlaybackStateCompat.CustomAction.Builder(
-                    RepeatAction, textos?[repeatKey] ?? repeatKey, repeatIcon)
-                .Build());
+                state.AddCustomAction(new PlaybackStateCompat.CustomAction.Builder(
+                        action.Action, action.Label, Drawable(action.Icon))
+                    .Build());
+            }
 
             // Sin permiso o sin poder leer la biblioteca: el coche enseña este mensaje a pantalla
-            // completa con un boton que abre la aplicacion en el movil. Es lo que pide Android
-            // Auto en vez de una lista vacia.
-            if (_browseError is not null)
+            // completa con un boton que abre la aplicacion en el movil.
+            if (snapshot.ErrorMessage is not null)
             {
-                state.SetState(PlaybackStateCompat.StateError, 0, 0f);
-                state.SetErrorMessage(PlaybackStateCompat.ErrorCodeAppError, _browseError);
+                state.SetErrorMessage(PlaybackStateCompat.ErrorCodeAppError, snapshot.ErrorMessage);
                 var extras = new Bundle();
-                extras.PutString(ErrorLabelExtra, textos?["AutoOpenOnPhone"] ?? "Open on the phone");
+                extras.PutString(ErrorLabelExtra, snapshot.ErrorActionLabel);
                 if (OpenAppIntent() is { } open)
                     extras.PutParcelable(ErrorIntentExtra, open);
                 state.SetExtras(extras);
             }
 
-            var built = state.Build();
-
-            _session.SetPlaybackState(built);
-            _session.SetShuffleMode(Shuffle
+            _session.SetPlaybackState(state.Build());
+            _session.SetShuffleMode(snapshot.Shuffle
                 ? PlaybackStateCompat.ShuffleModeAll
                 : PlaybackStateCompat.ShuffleModeNone);
-            _session.SetRepeatMode(Repeat switch
+            _session.SetRepeatMode(snapshot.Repeat switch
             {
                 RepeatMode.One => PlaybackStateCompat.RepeatModeOne,
                 RepeatMode.All => PlaybackStateCompat.RepeatModeAll,
@@ -1171,7 +707,6 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         }
 
         UpdateNotification();
-        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void CreateNotificationChannel()
@@ -1297,7 +832,7 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         manager?.Notify(NotificationId, notification);
     }
 
-    private void EnterForeground()
+    public void EnterForeground()
     {
         var notification = BuildNotification() ?? BuildPlaceholderNotification();
 
@@ -1323,7 +858,7 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         }
     }
 
-    private void LeaveForeground(bool removeNotification = false)
+    public void LeaveForeground(bool removeNotification)
     {
         if (!_isForeground)
             return;
@@ -1361,63 +896,41 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
 
         public SessionCallback(MusicService service) => _service = service;
 
-        public override void OnPlay() => _service.Resume();
+        private PlaybackEngine? Engine => _service._engine;
 
-        public override void OnPause() => _service.Pause();
+        public override void OnPlay() => Engine?.Resume();
 
-        public override void OnStop() => _service.StopPlayback();
+        public override void OnPause() => Engine?.Pause();
 
-        public override void OnSkipToNext() => _service.Next();
+        public override void OnStop() => Engine?.StopPlayback();
 
-        public override void OnSkipToPrevious() => _service.Previous();
+        public override void OnSkipToNext() => Engine?.Next();
 
-        public override void OnSeekTo(long pos) => _service.SeekTo(TimeSpan.FromMilliseconds(pos));
+        public override void OnSkipToPrevious() => Engine?.Previous();
 
-        public override void OnPlayFromMediaId(string? mediaId, Bundle? extras) =>
-            _service.PlayFromMediaId(mediaId);
+        public override void OnSeekTo(long pos) => Engine?.SeekTo(TimeSpan.FromMilliseconds(pos));
 
-        public override void OnPlayFromSearch(string? query, Bundle? extras) =>
-            _service.PlayFromSearch(query);
+        public override void OnPlayFromMediaId(string? mediaId, Bundle? extras) => Engine?.PlayFromMediaId(mediaId);
 
-        /// <summary>
-        /// Los botones propios del coche. El de repetir <b>gira</b>: no repetir, la lista, esta
-        /// cancion. Un boton no da para tres estados de otra manera, y es como funciona en
-        /// cualquier reproductor.
-        /// </summary>
-        public override void OnCustomAction(string? action, Bundle? extras)
-        {
-            switch (action)
-            {
-                case ShuffleAction:
-                    _service.SetShuffle(!_service.Shuffle);
-                    break;
+        public override void OnPlayFromSearch(string? query, Bundle? extras) => Engine?.PlayFromSearch(query);
 
-                case RepeatAction:
-                    _service.SetRepeat(_service.Repeat switch
-                    {
-                        RepeatMode.Off => RepeatMode.All,
-                        RepeatMode.All => RepeatMode.One,
-                        _ => RepeatMode.Off,
-                    });
-                    break;
-
-                case FavoriteAction:
-                    // El cambio de lista dispara PlaylistsChanged y con el se repinta el corazon.
-                    if (_service.Current is { } song)
-                        ServiceHelper.GetService<IPlaylistService>()?.ToggleFavorite(song.Id);
-                    break;
-            }
-        }
+        public override void OnCustomAction(string? action, Bundle? extras) => Engine?.HandleCustomAction(action);
 
         public override void OnSetShuffleMode(int shuffleMode) =>
-            _service.SetShuffle(shuffleMode != PlaybackStateCompat.ShuffleModeNone);
+            Engine?.SetShuffle(shuffleMode != PlaybackStateCompat.ShuffleModeNone);
 
         public override void OnSetRepeatMode(int repeatMode) =>
-            _service.SetRepeat(repeatMode switch
+            Engine?.SetRepeat(repeatMode switch
             {
                 PlaybackStateCompat.RepeatModeOne => RepeatMode.One,
                 PlaybackStateCompat.RepeatModeAll or PlaybackStateCompat.RepeatModeGroup => RepeatMode.All,
                 _ => RepeatMode.Off,
             });
     }
+}
+
+/// <summary>El arranque del servicio de medios que pide el puente <see cref="PlaybackService"/>.</summary>
+public sealed class MusicServiceStarter : IMediaServiceStarter
+{
+    public void Start() => MusicService.EnsureStarted();
 }

@@ -438,7 +438,7 @@ public partial class ArtistPage : ContentPage, IQueryAttributable
         _toast.Show(_localization.Format("GroupRenamed", changed));
 
         // La ficha del grupo anterior ya no existe: se vuelve a la biblioteca.
-        await Shell.Current.GoToAsync("//LibraryPage");
+        await AppNavigation.GoToAsync("//LibraryPage");
     }
 
     private async void OnEnableLookupClicked(object? sender, EventArgs e)

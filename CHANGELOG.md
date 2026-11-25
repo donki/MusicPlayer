@@ -2,6 +2,26 @@
 
 Todas las versiones siguen el esquema de fecha `AAAA.MM.DD.N` (constitución 11).
 
+## Sin publicar
+
+- **Cobertura: la lógica de Android sale a código común con pruebas** (constitución General §8.6).
+  Lo que decide qué hacer con cada orden de reproducción (cola, foco de audio, botones del coche,
+  error sin permiso o sin música en Android Auto) pasa de `MusicService` a `PlaybackEngine`; lo que
+  se hace con cada fila del índice de medios, a `MusicLibraryService` común sobre el puerto
+  `IMediaStore`; el mantenimiento y las letras, a código común sobre `IMediaFiles`; las imágenes del
+  coche, a `CarArt`; el puente con la interfaz (`PlaybackService`), también. En Android queda solo lo
+  que habla con el sistema y se comporta igual. Las páginas se compilan en el banco y se prueban de
+  verdad. Banco: de 218 a 421 pruebas; cobertura de toda la app (solo código ejecutable, medida común)
+  del 35,1 % (1 880 de 5 358 líneas) al **82,8 %** (4 575 de 5 525). Script `MusicPlayer.Tests/cobertura.ps1`.
+- **Arreglado: el servicio de reproducción, al destruirse, seguía escuchando los cambios de la
+  biblioteca.** Solo dejaba de escuchar los de las listas; tras cerrarse, cada exploración seguía
+  avisando al servicio muerto (y lo mantenía en memoria), y al volver a crearse había dos avisos por
+  cambio. Lo encontró la prueba del motor que comprueba qué deja de escuchar al destruirse.
+- **Arreglado: la letra de una canción cuyo fichero ya no se puede abrir.** Si el sistema contestaba
+  con un error de Java que no era de permisos (el fichero ya no está), se escapaba de la lectura de la letra en
+  vez de quedarse en «sin letra». Ahora los errores de Java del dispositivo llegan como errores de
+  lectura y la ficha enseña «sin letra».
+
 ## 2026.11.03.0
 
 - **Las carátulas ya no se quedan en blanco.** Con canciones recién añadidas, en la lista de canciones

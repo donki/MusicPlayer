@@ -268,5 +268,5 @@ public partial class NowPlayingPage : ContentPage
     }
 
     private async void OnGoToLibraryClicked(object? sender, EventArgs e) =>
-        await Shell.Current.GoToAsync("//LibraryPage");
+        await AppNavigation.GoToAsync("//LibraryPage");
 }

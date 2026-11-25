@@ -479,7 +479,7 @@ public partial class LibraryPage : ContentPage
         if (Row<ArtistRow>(sender) is not { } row)
             return;
 
-        await Shell.Current.GoToAsync(nameof(ArtistPage),
+        await AppNavigation.GoToAsync(nameof(ArtistPage),
             new Dictionary<string, object> { [ArtistPage.NameParameter] = row.Name });
     }
 
@@ -527,7 +527,7 @@ public partial class LibraryPage : ContentPage
         if (Row<PlaylistRow>(sender) is not { } row)
             return;
 
-        await Shell.Current.GoToAsync(nameof(PlaylistPage),
+        await AppNavigation.GoToAsync(nameof(PlaylistPage),
             new Dictionary<string, object> { [PlaylistPage.IdParameter] = row.Id });
     }
 
