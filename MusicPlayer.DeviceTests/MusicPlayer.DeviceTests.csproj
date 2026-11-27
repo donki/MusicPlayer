@@ -1,0 +1,72 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Segundo banco de Music Player (General 8.6): lo que solo se ejecuta en Android
+    (Platforms\Android: indice de medios, ficheros, el servicio de medios con su sesion y su
+    notificacion, la actividad) probado en un dispositivo de verdad. Es una app de pruebas aparte
+    (com.socratic.musicplayer.devicetests) con el codigo de la app enlazado, xUnit y el runner de
+    dispositivo DeviceRunners (MIT). La cobertura la mide coverlet.console (MIT) instrumentando el
+    ensamblado antes de empaquetar el APK; ver README.md y cobertura-dispositivo.ps1.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android36.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <!-- MusicPlayer: el codigo enlazado usa la clase Resource generada en ese espacio de nombres. -->
+    <RootNamespace>MusicPlayer</RootNamespace>
+    <UseMaui>true</UseMaui>
+    <SingleProject>true</SingleProject>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <!-- Las advertencias del codigo enlazado ya las ve el proyecto de la app. -->
+    <NoWarn>$(NoWarn);CS0618;CA1422;CA1416;XA4218</NoWarn>
+
+    <ApplicationTitle>Music Player pruebas</ApplicationTitle>
+    <ApplicationId>com.socratic.musicplayer.devicetests</ApplicationId>
+    <ApplicationDisplayVersion>2026.11.27.0</ApplicationDisplayVersion>
+    <ApplicationVersion>2026112700</ApplicationVersion>
+
+    <SupportedOSPlatformVersion>24.0</SupportedOSPlatformVersion>
+    <TargetSdkVersion>36</TargetSdkVersion>
+    <AndroidUseLatestPlatformSdk>false</AndroidUseLatestPlatformSdk>
+    <RuntimeIdentifier>android-arm64</RuntimeIdentifier>
+    <!-- El ensamblado instrumentado tiene que viajar dentro del APK (sin Fast Deployment). -->
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <AndroidLinkMode>None</AndroidLinkMode>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <DebugType>portable</DebugType>
+    <!-- Ni la app ni este banco compilan el otro banco. -->
+    <EnableDefaultMauiItems>false</EnableDefaultMauiItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      DeviceRunners (MIT, Matthew Leibowitz): runner de xUnit dentro de una app MAUI. xunit y
+      xunit.runner.utility (Apache-2.0). Solo para probar: no se distribuyen con la app.
+    -->
+    <PackageReference Include="DeviceRunners.VisualRunners.Maui" Version="0.1.0-preview.12" />
+    <PackageReference Include="DeviceRunners.VisualRunners.Xunit" Version="0.1.0-preview.12" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.utility" Version="2.9.3" />
+    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.2" />
+    <PackageReference Include="Xamarin.AndroidX.Media" Version="1.8.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Core.Core.Ktx" Version="1.19.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <!-- Codigo de la app (enlazado, no copiado): lo comun y lo de Android menos MainApplication. -->
+  <ItemGroup>
+    <Compile Include="..\Models\*.cs" Link="App\Models\%(Filename)%(Extension)" />
+    <Compile Include="..\Services\*.cs" Link="App\Services\%(Filename)%(Extension)" />
+    <!-- Sin los ayudantes de las pantallas (menus, seleccion, navegacion, arrastrar): no hay paginas. -->
+    <Compile Include="..\Helpers\*.cs" Exclude="..\Helpers\SongMenu.cs;..\Helpers\SongSelection.cs;..\Helpers\AppNavigation.cs;..\Helpers\ItemTouchBehavior.cs" Link="App\Helpers\%(Filename)%(Extension)" />
+    <Compile Include="..\Platforms\Android\*.cs" Exclude="..\Platforms\Android\MainApplication.cs" Link="App\Android\%(Filename)%(Extension)" />
+    <AndroidResource Include="..\Platforms\Android\Resources\**\*" Link="Resources\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

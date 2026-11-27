@@ -43,8 +43,8 @@
          veían en Play «tu dispositivo no es compatible con esta versión». -->
     <RuntimeIdentifiers Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">android-arm;android-arm64;android-x64</RuntimeIdentifiers>
 
-    <!-- El proyecto de pruebas vive dentro del repo: la app no compila sus ficheros. -->
-    <DefaultItemExcludes>$(DefaultItemExcludes);MusicPlayer.Tests\**</DefaultItemExcludes>
+    <!-- Los dos bancos de pruebas viven dentro del repo: la app no compila sus ficheros. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);MusicPlayer.Tests\**;MusicPlayer.DeviceTests\**</DefaultItemExcludes>
 
     <AssemblyVersion>2026.9.30.0</AssemblyVersion>
     <FileVersion>2026.9.30.0</FileVersion>

@@ -13,6 +13,15 @@ Todas las versiones siguen el esquema de fecha `AAAA.MM.DD.N` (constitución 11)
   que habla con el sistema y se comporta igual. Las páginas se compilan en el banco y se prueban de
   verdad. Banco: de 218 a 421 pruebas; cobertura de toda la app (solo código ejecutable, medida común)
   del 35,1 % (1 880 de 5 358 líneas) al **82,8 %** (4 575 de 5 525). Script `MusicPlayer.Tests/cobertura.ps1`.
+- **Segundo banco de pruebas, en el dispositivo** (General §8.6): `MusicPlayer.DeviceTests`, una app
+  de pruebas aparte (`net10.0-android36.0`, runner DeviceRunners, MIT) con el código de Android
+  enlazado: el índice de medios y los ficheros con la biblioteca inventada de la ficha, `MusicService`
+  conectado como Android Auto (`MediaBrowserCompat`: árbol, reproducir, estado, metadatos,
+  notificación, pausa, salto, aleatorio, repetir, favorito, foco de audio, teclas de medios, búsqueda,
+  quién puede navegar, parar), la actividad y el permiso. Borrar y cambiar etiquetas se prueban
+  cancelando la confirmación del sistema. Cobertura con coverlet.console (MIT) instrumentando el
+  ensamblado del APK. 21 de 21 en la tablet de pruebas (Android 16) el 2026-11-27; cobertura de toda
+  la app con los dos bancos: del 82,8 % al **95,0 %** (5 248 de 5 523 líneas ejecutables).
 - **Arreglado: el servicio de reproducción, al destruirse, seguía escuchando los cambios de la
   biblioteca.** Solo dejaba de escuchar los de las listas; tras cerrarse, cada exploración seguía
   avisando al servicio muerto (y lo mantenía en memoria), y al volver a crearse había dos avisos por

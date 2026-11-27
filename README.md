@@ -99,19 +99,25 @@ dotnet publish MusicPlayer.csproj -c Release -f net10.0-android36.0 `
 
 ### Pruebas automatizadas
 
-**421 pruebas** (xUnit), todas pasan · cobertura de lo instrumentado **98,8 %** (4 575 de 4 632
-líneas) · sobre toda la app **82,8 %** (4 575 de 5 525 líneas ejecutables de C#, medida común de
-`Mobile/Shared/cobertura-app.py`: lo que el banco no compila —`Platforms/Android`, bloques
-`#if ANDROID`— se estima y cuenta como no cubierto) · el banco tarda **~25 s** (las búsquedas en
-línea respetan el límite de una petición por segundo de MusicBrainz y las páginas van una detrás de
-otra). Medido el 2026-11-25. **Mínimo de la constitución: 90 %**; lo que falta son 869 líneas de
-llamadas a Android (sesión de medios, notificación, cursor de MediaStore, ficheros) que solo se
-pueden ejecutar en un dispositivo; el plan está en `12-TAREAS-MusicPlayer.md`.
+**421 + 21 pruebas** (xUnit), todas pasan, en dos bancos · sobre toda la app **95,0 %** (5 248 de
+5 523 líneas ejecutables de C#, medida común de `Mobile/Shared/cobertura-app.py` juntando los dos
+bancos) · medido el 2026-11-27. Mínimo de la constitución: 90 %.
+
+- `MusicPlayer.Tests` (`net10.0`, sin dispositivo): 421 pruebas, **98,8 %** de lo que compila (4 575
+  de 4 632 líneas), ~25 s (las búsquedas en línea respetan el límite de una petición por segundo de
+  MusicBrainz y las páginas van una detrás de otra).
+- `MusicPlayer.DeviceTests` (`net10.0-android36.0`, en un dispositivo): 21 pruebas de lo que solo
+  existe en Android —índice de medios, ficheros, `MusicService` conectado como Android Auto con su
+  sesión y su notificación, la actividad— con la biblioteca inventada de la ficha; ~25 s en la tablet
+  de pruebas más el empaquetado. Runner DeviceRunners (MIT) y coverlet.console (MIT). Ver
+  [`MusicPlayer.DeviceTests/README.md`](MusicPlayer.DeviceTests/README.md).
 
 ```powershell
 dotnet test MusicPlayer.Tests
 # con cobertura: compila, pasa el banco y da las dos cifras (-Detalle: fichero a fichero)
 pwsh MusicPlayer.Tests/cobertura.ps1 -Detalle
+# los dos bancos y la cobertura de toda la app (dispositivo desbloqueado por adb)
+pwsh MusicPlayer.DeviceTests/cobertura-dispositivo.ps1 -Serial <serie adb> -Detalle
 ```
 
 El banco compila todo lo que no es de Android, XAML incluido: las pruebas crean las páginas de
