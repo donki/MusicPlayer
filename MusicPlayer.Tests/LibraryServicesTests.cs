@@ -508,6 +508,35 @@ public sealed class LyricsServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Un_lrc_puesto_o_cambiado_con_la_app_abierta_se_lee_sin_reiniciar()
+    {
+        var path = Path.Combine(_folder, "nueva.mp3");
+        var lrc = Path.ChangeExtension(path, ".lrc");
+        var song = Songs.Make(7, "Nueva", path: path);
+        _files.Audio[7] = new byte[64];
+
+        // Primero sin letra: se recuerda mientras no aparezca el .lrc.
+        Assert.False((await _service.GetAsync(song)).HasLyrics);
+        Assert.False((await _service.GetAsync(song)).HasLyrics);
+        Assert.Equal(1, _files.AudioOpens);
+
+        // El usuario pone el .lrc al lado con la app abierta: la ficha ya lo ve.
+        File.WriteAllText(lrc, "[00:01.00]Recien puesta");
+        var puesta = await _service.GetAsync(song);
+        Assert.Equal(["Recien puesta"], puesta.Lines.Select(l => l.Text));
+        Assert.Same(puesta, await _service.GetAsync(song));
+
+        // Lo cambia: se relee.
+        File.WriteAllText(lrc, "[00:01.00]Corregida");
+        File.SetLastWriteTimeUtc(lrc, File.GetLastWriteTimeUtc(lrc).AddMinutes(1));
+        Assert.Equal(["Corregida"], (await _service.GetAsync(song)).Lines.Select(l => l.Text));
+
+        // Lo quita: vuelve a la etiqueta (aqui, sin letra).
+        File.Delete(lrc);
+        Assert.False((await _service.GetAsync(song)).HasLyrics);
+    }
+
+    [Fact]
     public async Task Un_flac_se_lee_como_flac()
     {
         var song = Songs.Make(3, "Tema", path: Path.Combine(_folder, "tema.flac"));

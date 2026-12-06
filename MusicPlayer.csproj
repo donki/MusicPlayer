@@ -16,8 +16,8 @@
     <ApplicationId>com.socratic.musicplayer</ApplicationId>
 
     <!-- Versions (constitucion A.4: ambos valores en sincronia, esquema de fecha) -->
-    <ApplicationDisplayVersion>2026.11.03.0</ApplicationDisplayVersion>
-    <ApplicationVersion>2026110300</ApplicationVersion>
+    <ApplicationDisplayVersion>2026.12.06.0</ApplicationDisplayVersion>
+    <ApplicationVersion>2026120600</ApplicationVersion>
 
     <AcceptAndroidSDKLicenses>true</AcceptAndroidSDKLicenses>
 

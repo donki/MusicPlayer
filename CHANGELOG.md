@@ -2,8 +2,13 @@
 
 Todas las versiones siguen el esquema de fecha `AAAA.MM.DD.N` (constitución 11).
 
-## Sin publicar
+## 2026.12.06.0
 
+- **Arreglado: la letra puesta con la app abierta.** Si se ponía un `.lrc` al lado de una canción
+  con la app abierta, la ficha seguía diciendo «sin letra» hasta reiniciarla, porque la letra se
+  guardaba por canción la primera vez. Ahora se guarda también la fecha del `.lrc` (o que no había)
+  y, al abrir la ficha, si el `.lrc` ha aparecido, cambiado o desaparecido, se vuelve a leer.
+  Prueba nueva en el banco (422 pruebas).
 - **Cobertura: la lógica de Android sale a código común con pruebas** (constitución General §8.6).
   Lo que decide qué hacer con cada orden de reproducción (cola, foco de audio, botones del coche,
   error sin permiso o sin música en Android Auto) pasa de `MusicService` a `PlaybackEngine`; lo que

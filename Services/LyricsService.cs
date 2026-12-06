@@ -18,8 +18,10 @@ public sealed class LyricsService : ILyricsService
     private readonly ILogger<LyricsService> _logger;
 
     // Una biblioteca se recorre muchas veces; releer el fichero en cada vuelta a la pantalla no
-    // aporta nada porque la etiqueta no cambia sola.
-    private readonly Dictionary<long, Lyrics> _cache = [];
+    // aporta nada porque la etiqueta no cambia sola. El .lrc de al lado si puede aparecer o cambiar
+    // con la app abierta: por eso se guarda tambien su fecha (o que no existia) y, si ya no
+    // coincide, se vuelve a leer en vez de quedarse con «sin letra» hasta reiniciar.
+    private readonly Dictionary<long, (Lyrics Lyrics, DateTime? SidecarStamp)> _cache = [];
     private readonly Lock _cacheGate = new();
 
     public LyricsService(IMediaFiles files, ILogger<LyricsService> logger)
@@ -30,20 +32,41 @@ public sealed class LyricsService : ILyricsService
 
     public async Task<Lyrics> GetAsync(Song song, CancellationToken cancellationToken = default)
     {
+        var stamp = SidecarStamp(song);
         lock (_cacheGate)
         {
-            if (_cache.TryGetValue(song.Id, out var cached))
-                return cached;
+            if (_cache.TryGetValue(song.Id, out var cached) && cached.SidecarStamp == stamp)
+                return cached.Lyrics;
         }
 
         var lyrics = await Task.Run(() => Read(song), cancellationToken).ConfigureAwait(false);
 
         lock (_cacheGate)
         {
-            _cache[song.Id] = lyrics;
+            _cache[song.Id] = (lyrics, stamp);
         }
 
         return lyrics;
+    }
+
+    /// <summary>
+    /// Fecha de escritura del <c>.lrc</c> de al lado, o <c>null</c> si no hay (o no se puede mirar).
+    /// Mirarla es barato: no abre el fichero.
+    /// </summary>
+    private static DateTime? SidecarStamp(Song song)
+    {
+        if (song.FilePath.Length == 0)
+            return null;
+
+        try
+        {
+            var path = Path.ChangeExtension(song.FilePath, ".lrc");
+            return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     private Lyrics Read(Song song)
