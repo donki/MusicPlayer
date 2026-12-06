@@ -115,6 +115,7 @@ public partial class LibraryPage : ContentPage
         MiniPlayer.Start();
 
         _library.LibraryChanged += OnLibraryChanged;
+        _library.AlbumArtChanged += OnLibraryChanged;
         _playlists.PlaylistsChanged += OnPlaylistsChanged;
         _localization.LanguageChanged += OnLanguageChanged;
 
@@ -126,6 +127,7 @@ public partial class LibraryPage : ContentPage
     protected override void OnDisappearing()
     {
         _library.LibraryChanged -= OnLibraryChanged;
+        _library.AlbumArtChanged -= OnLibraryChanged;
         _playlists.PlaylistsChanged -= OnPlaylistsChanged;
         _localization.LanguageChanged -= OnLanguageChanged;
 

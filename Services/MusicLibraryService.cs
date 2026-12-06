@@ -20,11 +20,23 @@ public sealed class MusicLibraryService : IMusicLibraryService
     private readonly ISongTagsService _tags;
     private readonly ILogger<MusicLibraryService> _logger;
 
-    /// <summary>Tope de albumes cuya caratula se recuerda a la vez.</summary>
-    public const int MaxCachedAlbumArt = 300;
+    /// <summary>
+    /// Tope de albumes cuya caratula se recuerda. Pasado el tope no se comprueba nada mas: el resto
+    /// se pinta con la caratula si la hay y en blanco si no.
+    /// </summary>
+    public const int MaxCachedAlbumArt = 5000;
 
     private readonly Lock _albumArtGate = new();
     private readonly Dictionary<long, bool> _albumHasArt = [];
+
+    // Albumes por comprobar. Comprobar si un album tiene caratula es una llamada al proveedor de
+    // medios que puede tardar segundos (en algunos moviles extrae la imagen del fichero): nunca se
+    // hace en el hilo de la interfaz, que es desde donde se piden las caratulas. Hacerlo ahi dio
+    // ANR «Input dispatching timed out» en produccion (2026.11.03.0).
+    private readonly HashSet<long> _pendingArt = [];
+    private bool _artWorkerRunning;
+    private int _artGeneration;
+    private Task _artWorker = Task.CompletedTask;
 
     private IReadOnlyList<Song> _songs = [];
     private IReadOnlyList<ArtistGroup> _artists = [];
@@ -50,6 +62,18 @@ public sealed class MusicLibraryService : IMusicLibraryService
 
     public event EventHandler? LibraryChanged;
 
+    public event EventHandler? AlbumArtChanged;
+
+    /// <summary>La comprobacion de caratulas en curso (para las pruebas).</summary>
+    public Task AlbumArtWork
+    {
+        get
+        {
+            lock (_albumArtGate)
+                return _artWorker;
+        }
+    }
+
     public IReadOnlyList<Song> Songs => _songs;
 
     public IReadOnlyList<ArtistGroup> Artists => _artists;
@@ -65,15 +89,89 @@ public sealed class MusicLibraryService : IMusicLibraryService
 
         // Un album puede haber ganado o perdido la caratula desde el ultimo recorrido.
         lock (_albumArtGate)
+        {
+            _artGeneration++;
             _albumHasArt.Clear();
+            _pendingArt.Clear();
+        }
 
         _songs = songs;
         _byId = songs.ToDictionary(song => song.Id);
         _artists = Group(songs);
         HasScanned = true;
 
+        // Las caratulas se comprueban ya, en segundo plano, para que al pintar las filas esten
+        // todas sabidas; al acabar se avisa con AlbumArtChanged.
+        QueueArtChecks(songs.Select(song => song.AlbumId));
+
         LibraryChanged?.Invoke(this, EventArgs.Empty);
         return true;
+    }
+
+    private void QueueArtChecks(IEnumerable<long> albumIds)
+    {
+        lock (_albumArtGate)
+        {
+            var added = false;
+            foreach (var albumId in albumIds)
+            {
+                if (albumId > 0 && !_albumHasArt.ContainsKey(albumId) && _pendingArt.Add(albumId))
+                    added = true;
+            }
+
+            if (!added || _artWorkerRunning)
+                return;
+
+            _artWorkerRunning = true;
+            _artWorker = Task.Run(CheckPendingArt);
+        }
+    }
+
+    private void CheckPendingArt()
+    {
+        var learned = false;
+        while (true)
+        {
+            long albumId;
+            int generation;
+            lock (_albumArtGate)
+            {
+                if (_pendingArt.Count == 0 || _albumHasArt.Count >= MaxCachedAlbumArt)
+                {
+                    _pendingArt.Clear();
+                    _artWorkerRunning = false;
+                    break;
+                }
+
+                albumId = _pendingArt.First();
+                generation = _artGeneration;
+            }
+
+            bool hasArt;
+            try
+            {
+                hasArt = _store.HasAlbumArt(albumId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not check the album art of album {AlbumId}.", albumId);
+                hasArt = false;
+            }
+
+            lock (_albumArtGate)
+            {
+                // Si entre tanto se ha vuelto a explorar, este resultado es de antes: se descarta.
+                if (generation != _artGeneration)
+                    continue;
+
+                _pendingArt.Remove(albumId);
+                _albumHasArt[albumId] = hasArt;
+                learned = true;
+            }
+        }
+
+        if (learned)
+            AlbumArtChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public Song? FindById(long id) => _byId.GetValueOrDefault(id);
@@ -106,7 +204,9 @@ public sealed class MusicLibraryService : IMusicLibraryService
     /// tiene caratula o no, para no volver a intentar abrir lo que no existe cada vez que la lista
     /// se desplaza; el origen se crea nuevo en cada llamada porque MAUI cancela la carga en curso
     /// de un origen cuando otra imagen empieza a cargarlo, y las filas del mismo album, la tarjeta
-    /// del grupo y el minirreproductor se quedaban vacias al compartirlo.
+    /// del grupo y el minirreproductor se quedaban vacias al compartirlo. Nunca consulta al
+    /// proveedor de medios aqui (se llama desde el hilo de la interfaz): un album todavia sin
+    /// comprobar sale sin caratula y se avisa con <see cref="AlbumArtChanged"/> al saberlo.
     /// </summary>
     public ImageSource? GetAlbumArt(Song song)
     {
@@ -126,18 +226,21 @@ public sealed class MusicLibraryService : IMusicLibraryService
 
         if (!known)
         {
-            hasArt = _store.HasAlbumArt(albumId);
-
+            bool full;
             lock (_albumArtGate)
-            {
-                // El cache no crece sin limite: una biblioteca grande puede tener miles de albumes.
-                if (_albumHasArt.Count >= MaxCachedAlbumArt)
-                    _albumHasArt.Clear();
+                full = _albumHasArt.Count >= MaxCachedAlbumArt;
 
-                _albumHasArt[albumId] = hasArt;
+            if (!full)
+            {
+                QueueArtChecks([albumId]);
+                return null;
             }
+
+            // Pasado el tope no se comprueba: se intenta pintar y, si no hay, queda en blanco.
+            hasArt = true;
         }
 
+        // MAUI abre el flujo en segundo plano, no en el hilo de la interfaz.
         return hasArt ? ImageSource.FromStream(() => _store.OpenAlbumArt(albumId)) : null;
     }
 

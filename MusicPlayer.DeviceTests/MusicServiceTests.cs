@@ -65,7 +65,9 @@ public sealed class MusicServiceTests : IClassFixture<MusicServiceTests.Connecti
         Assert.Equal(Demo.Artist, metadata.GetString(MediaMetadataCompat.MetadataKeyArtist));
         Assert.Equal(Demo.Album, metadata.GetString(MediaMetadataCompat.MetadataKeyAlbum));
         Assert.True(metadata.GetLong(MediaMetadataCompat.MetadataKeyDuration) > 200_000);
-        Assert.NotNull(metadata.GetBitmap(MediaMetadataCompat.MetadataKeyAlbumArt));
+        // La caratula se carga en segundo plano y se vuelve a publicar al tenerla.
+        Assert.True(Demo.WaitUntil(() => _c.Controller.Metadata?.GetBitmap(MediaMetadataCompat.MetadataKeyAlbumArt) is not null, 10),
+            "No llega la caratula a los metadatos.");
 
         // Las acciones del coche: favorito, aleatorio y repetir.
         var actions = _c.Controller.PlaybackState!.CustomActions!.Select(a => a.Action).ToList();

@@ -149,12 +149,21 @@ public sealed class MusicLibraryServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task La_caratula_se_comprueba_una_vez_por_album_hasta_volver_a_explorar()
+    public async Task La_caratula_se_comprueba_en_segundo_plano_una_vez_por_album_hasta_volver_a_explorar()
     {
         _store.AlbumsWithArt.Add(12);
         var a = Songs.Make(1, albumId: 12);
         var b = Songs.Make(2, albumId: 12);
         var sinArte = Songs.Make(3, albumId: 13);
+        var avisos = 0;
+        _library.AlbumArtChanged += (_, _) => Interlocked.Increment(ref avisos);
+
+        // Sin comprobar todavia: no se bloquea al que pinta (el hilo de la interfaz), sale sin
+        // caratula y se comprueba aparte.
+        Assert.Null(_library.GetAlbumArt(a));
+        Assert.Null(_library.GetAlbumArt(sinArte));
+        await _library.AlbumArtWork;
+        Assert.True(avisos >= 1);
 
         var first = _library.GetAlbumArt(a);
         var second = _library.GetAlbumArt(b);
@@ -164,30 +173,34 @@ public sealed class MusicLibraryServiceTests : IDisposable
         Assert.Null(_library.GetAlbumArt(sinArte));
         Assert.Null(_library.GetAlbumArt(sinArte));
         Assert.Null(_library.GetAlbumArt(Songs.Make(4)));
-        Assert.Equal([12, 13], _store.ArtChecks);
+        await _library.AlbumArtWork;
+        Assert.Equal([12, 13], _store.ArtChecks.Order());
 
         // El flujo se abre al pintar, con la caratula del album.
         var stream = await ((StreamImageSource)first!).Stream(CancellationToken.None);
         Assert.Equal(3, stream.Length);
 
+        // Al explorar se olvida y se vuelven a comprobar en segundo plano los albumes de la biblioteca.
+        _store.Add(1, "Uno", "Grupo", albumId: 12);
         await _library.ScanAsync();
-        _library.GetAlbumArt(a);
-        Assert.Equal([12, 13, 12], _store.ArtChecks);
+        await _library.AlbumArtWork;
+        Assert.IsType<StreamImageSource>(_library.GetAlbumArt(a));
+        Assert.Equal(3, _store.ArtChecks.Count);
+        Assert.Equal(12, _store.ArtChecks[^1]);
     }
 
     [Fact]
-    public void La_cache_de_caratulas_no_crece_sin_limite()
+    public async Task Pasado_el_tope_de_caratulas_no_se_comprueba_nada_mas()
     {
         for (var album = 1; album <= MusicLibraryService.MaxCachedAlbumArt; album++)
             _library.GetAlbumArt(Songs.Make(album, albumId: album));
-
-        _library.GetAlbumArt(Songs.Make(1, albumId: 1));
+        await _library.AlbumArtWork;
         Assert.Equal(MusicLibraryService.MaxCachedAlbumArt, _store.ArtChecks.Count);
 
-        // La siguiente nueva vacia la cache: la primera se vuelve a comprobar.
-        _library.GetAlbumArt(Songs.Make(999, albumId: 999));
-        _library.GetAlbumArt(Songs.Make(1, albumId: 1));
-        Assert.Equal(MusicLibraryService.MaxCachedAlbumArt + 2, _store.ArtChecks.Count);
+        // Uno nuevo ya no se comprueba: se intenta pintar y, si no hay, queda en blanco.
+        Assert.IsType<StreamImageSource>(_library.GetAlbumArt(Songs.Make(99_999, albumId: 99_999)));
+        await _library.AlbumArtWork;
+        Assert.Equal(MusicLibraryService.MaxCachedAlbumArt, _store.ArtChecks.Count);
     }
 
     [Fact]

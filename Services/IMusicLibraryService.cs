@@ -36,6 +36,12 @@ public interface IMusicLibraryService : IBrowseLibrary
     /// <summary>Se dispara cuando cambia el contenido de la biblioteca (escaneo o borrado).</summary>
     event EventHandler? LibraryChanged;
 
+    /// <summary>
+    /// Se ha sabido si algunos albumes tienen caratula (se comprueba en segundo plano tras explorar):
+    /// las pantallas que las pintan pueden volver a pedirlas. Llega desde un hilo de fondo.
+    /// </summary>
+    event EventHandler? AlbumArtChanged;
+
     IReadOnlyList<Song> Songs { get; }
 
     /// <summary>Grupos o compositores, ordenados por nombre.</summary>

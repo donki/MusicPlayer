@@ -629,18 +629,19 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
             .PutString(MediaMetadataCompat.MetadataKeyAlbum, song.Album)!
             .PutLong(MediaMetadataCompat.MetadataKeyDuration, (long)song.Duration.TotalMilliseconds)!;
 
-        if (ServiceHelper.GetService<IMusicLibraryService>() is { } library)
+        // La direccion, para quien sepa abrirla, y el mapa de bits, para quien no: el coche
+        // lee el que le venga mejor. La sesion reduce el mapa de bits sola antes de enviarlo.
+        // Como en el movil: sin caratula propia, la foto del grupo. Si aun no esta cargada, se
+        // publica sin ella y se vuelve a publicar al tenerla.
+        if (ArtFor(song) is { } art)
         {
-            // La direccion, para quien sepa abrirla, y el mapa de bits, para quien no: el coche
-            // lee el que le venga mejor. La sesion reduce el mapa de bits sola antes de enviarlo.
-            // Como en el movil: sin caratula propia, la foto del grupo.
-            if (_carArt?.ForSong(song, library) is { } art)
+            if (art.Uri is { } uri)
             {
-                builder.PutString(MediaMetadataCompat.MetadataKeyAlbumArtUri, art.ToString());
-                builder.PutString(MediaMetadataCompat.MetadataKeyDisplayIconUri, art.ToString());
+                builder.PutString(MediaMetadataCompat.MetadataKeyAlbumArtUri, uri);
+                builder.PutString(MediaMetadataCompat.MetadataKeyDisplayIconUri, uri);
             }
 
-            if (LoadAlbumArt(song) is { } bitmap)
+            if (art.Bitmap is { } bitmap)
             {
                 builder.PutBitmap(MediaMetadataCompat.MetadataKeyAlbumArt, bitmap);
                 builder.PutBitmap(MediaMetadataCompat.MetadataKeyDisplayIcon, bitmap);
@@ -648,6 +649,62 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
         }
 
         _session.SetMetadata(builder.Build());
+    }
+
+    private sealed record SongArt(long SongId, string? Uri, Bitmap? Bitmap);
+
+    private SongArt? _songArt;
+    private long _songArtLoading = -1;
+
+    /// <summary>
+    /// La caratula de la cancion que suena, para la sesion y la notificacion. Se carga una vez por
+    /// cancion y en segundo plano: abrirla es una llamada al proveedor de medios que puede tardar
+    /// segundos, y hacerla en el hilo principal (antes, en cada cambio de estado) dio ANR «Input
+    /// dispatching timed out» en produccion (2026.11.03.0). Mientras carga devuelve <c>null</c>;
+    /// al acabar se vuelven a publicar los metadatos y la notificacion.
+    /// </summary>
+    private SongArt? ArtFor(Song song)
+    {
+        if (_songArt?.SongId == song.Id)
+            return _songArt;
+
+        if (_songArtLoading == song.Id)
+            return null;
+
+        _songArtLoading = song.Id;
+        _ = Task.Run(() =>
+        {
+            string? uri = null;
+            Bitmap? bitmap = null;
+            try
+            {
+                if (ServiceHelper.GetService<IMusicLibraryService>() is { } library)
+                {
+                    uri = _carArt?.ForSong(song, library)?.ToString();
+                    bitmap = LoadAlbumArt(song);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "The art of song {SongId} could not be loaded.", song.Id);
+            }
+
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                if (_songArtLoading != song.Id)
+                    return;
+
+                _songArtLoading = -1;
+                _songArt = new SongArt(song.Id, uri, bitmap);
+                if (_session is not null && Current?.Id == song.Id)
+                {
+                    ((IPlayerBackend)this).PublishMetadata(song);
+                    UpdateNotification();
+                }
+            });
+        });
+
+        return null;
     }
 
     void IPlayerBackend.PublishState(PlaybackSnapshot snapshot)
@@ -744,7 +801,7 @@ public sealed class MusicService : MediaBrowserServiceCompat, AudioManager.IOnAu
             .SetContentText(song.ResolveGroupName(preferComposer: false))!
             .SetSubText(song.Album)!
             .SetSmallIcon(ResolveNotificationIcon())!
-            .SetLargeIcon(LoadAlbumArt(song))!
+            .SetLargeIcon(ArtFor(song)?.Bitmap)!
             .SetContentIntent(contentIntent)!
             .SetVisibility(CoreNotification.VisibilityPublic)!
             .SetOnlyAlertOnce(true)!

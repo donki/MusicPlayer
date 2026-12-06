@@ -58,6 +58,8 @@ public partial class SongInfoPage : ContentPage
     protected override async void OnAppearing()
     {
         base.OnAppearing();
+        _library.AlbumArtChanged += OnAlbumArtChanged;
+        ShowArtwork(); // por si se supo entre crear la pagina y mostrarla
 
         await LoadLyricsAsync();
         _ = LoadArtistAsync();
@@ -77,6 +79,7 @@ public partial class SongInfoPage : ContentPage
     protected override void OnDisappearing()
     {
         _timer?.Stop();
+        _library.AlbumArtChanged -= OnAlbumArtChanged;
         base.OnDisappearing();
     }
 
@@ -88,11 +91,19 @@ public partial class SongInfoPage : ContentPage
         LyricsSectionTitle.Text = _localization["LyricsSection"];
     }
 
-    private void ShowSong()
+    // Las caratulas se comprueban en segundo plano: si la de esta cancion no se sabia aun, se pinta al saberse.
+    private void OnAlbumArtChanged(object? sender, EventArgs e) => Dispatcher.Dispatch(ShowArtwork);
+
+    private void ShowArtwork()
     {
         var art = _library.GetAlbumArt(_song);
         Artwork.Source = art;
         Artwork.IsVisible = art is not null;
+    }
+
+    private void ShowSong()
+    {
+        ShowArtwork();
 
         TitleLabel.Text = _song.Title.Length > 0 ? _song.Title : _localization["UnknownTitle"];
 

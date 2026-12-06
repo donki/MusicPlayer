@@ -29,6 +29,7 @@ public partial class MiniPlayerView : ContentView
     public void Start()
     {
         _playback.StateChanged += OnPlaybackStateChanged;
+        _library.AlbumArtChanged += OnAlbumArtChanged;
 
         _timer ??= Dispatcher.CreateTimer();
         _timer.Interval = RefreshInterval;
@@ -43,12 +44,16 @@ public partial class MiniPlayerView : ContentView
     public void Stop()
     {
         _playback.StateChanged -= OnPlaybackStateChanged;
+        _library.AlbumArtChanged -= OnAlbumArtChanged;
         _timer?.Stop();
     }
 
     private void OnTick(object? sender, EventArgs e) => RefreshProgress();
 
     private void OnPlaybackStateChanged(object? sender, EventArgs e) => Refresh();
+
+    // Las caratulas se comprueban en segundo plano tras explorar: al saberse, se vuelve a pintar.
+    private void OnAlbumArtChanged(object? sender, EventArgs e) => Dispatcher.Dispatch(Refresh);
 
     private void Refresh()
     {

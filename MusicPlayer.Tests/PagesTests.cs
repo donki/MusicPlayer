@@ -983,6 +983,8 @@ public sealed class SongInfoPageTests : PageHost
     {
         Store.AlbumsWithArt.Add(10);
         var page = await OpenAsync();
+        // La caratula se comprueba en segundo plano y la ficha la pinta al saberse.
+        await Library.AlbumArtWork;
 
         Assert.Equal(L("SongDetailsTitle"), Named<Label>(page, "HeaderTitle").Text);
         Assert.Equal("Tema", Named<Label>(page, "TitleLabel").Text);

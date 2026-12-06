@@ -2,8 +2,18 @@
 
 Todas las versiones siguen el esquema de fecha `AAAA.MM.DD.N` (constitución 11).
 
-## 2026.12.06.0
+## 2026.12.06.1
 
+- **Arreglado: la app podía quedarse colgada («no responde») al abrir la biblioteca o al cambiar de
+  canción.** Play registró dos ANR en producción con la 2026.11.03.0 («Input dispatching timed
+  out», en un Android 12): el hilo principal esperaba al proveedor de medios abriendo una carátula.
+  Saber si un álbum tiene carátula se preguntaba al pintar cada fila, en el hilo de la interfaz, y
+  en algunos móviles el sistema tarda segundos porque extrae la imagen del fichero; y el servicio
+  de reproducción volvía a cargar la carátula en cada cambio de estado (cada play, pausa o
+  notificación). Ahora las carátulas de la biblioteca se comprueban en segundo plano al explorar y
+  las pantallas se repintan al saberlas (aviso `AlbumArtChanged`); el servicio carga la de la
+  canción una sola vez y fuera del hilo principal, y vuelve a publicar los metadatos y la
+  notificación al tenerla. Pruebas del banco adaptadas (comprobación en segundo plano y tope).
 - **Arreglado: la letra puesta con la app abierta.** Si se ponía un `.lrc` al lado de una canción
   con la app abierta, la ficha seguía diciendo «sin letra» hasta reiniciarla, porque la letra se
   guardaba por canción la primera vez. Ahora se guarda también la fecha del `.lrc` (o que no había)
