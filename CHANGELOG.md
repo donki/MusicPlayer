@@ -2,6 +2,15 @@
 
 Todas las versiones siguen el esquema de fecha `AAAA.MM.DD.N` (constitución 11).
 
+## 2026.12.13.0 (2026121300)
+
+### Cambiado
+- **Código DEX reducido con R8** (aviso de Google Play del 2026-12-10: más de 10 MB de DEX sin
+  optimizar, plazo 15-2-2027): `AndroidLinkTool=r8` en Release y reglas propias en
+  `Platforms/Android/proguard.cfg`. El DEX pasa de 15,4 MB a 8,48 MB. Probada en un móvil real
+  con Android 16 (biblioteca, permiso, reproducir, sesión multimedia en segundo plano, pausa por tecla, Reproduciendo, Configuración, releer etiquetas y carátulas, giro): sin cierres.
+- El paquete lleva también 32 bits (`armeabi-v7a`), para los móviles con Android de 32 bits.
+
 ## 2026.12.06.1
 
 - **Arreglado: la app podía quedarse colgada («no responde») al abrir la biblioteca o al cambiar de
